@@ -1,3 +1,4 @@
 node_modules/
 tests/fixture/video.mp4
 *.zip
+web-ext-artifacts/

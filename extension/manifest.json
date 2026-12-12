@@ -1,12 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Watch Together",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Videos gemeinsam schauen: Play, Pause und Position per Session-Code synchronisieren (YouTube und andere Seiten mit HTML5-Player).",
-  "permissions": ["storage", "tabs", "offscreen"],
+  "permissions": ["storage", "tabs", "scripting", "offscreen"],
   "host_permissions": ["<all_urls>"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  },
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "scripts": ["vendor/peerjs.min.js", "rtc.js", "background.js"]
   },
   "action": {
     "default_popup": "popup.html",
@@ -24,5 +28,14 @@
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "watch2gether@hempllll.github.io",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
   }
 }

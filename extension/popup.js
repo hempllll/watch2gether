@@ -2,6 +2,9 @@ const $ = (id) => document.getElementById(id);
 
 let activeTab = null;
 let state = null;
+let hasHostAccess = true;
+
+const ALL_SITES = { origins: ['<all_urls>'] };
 
 const formatCode = (code) => (code ? code.replace(/(.{4})(?=.)/g, '$1-') : '');
 
@@ -10,13 +13,18 @@ function send(message) {
 }
 
 function show(viewId) {
-  for (const id of ['view-idle', 'view-connecting', 'view-host', 'view-guest', 'view-error']) {
+  for (const id of ['view-permission', 'view-idle', 'view-connecting', 'view-host', 'view-guest', 'view-error']) {
     $(id).hidden = id !== viewId;
   }
 }
 
 function render() {
   if (!state) return;
+  if (!hasHostAccess) {
+    $('btn-leave').hidden = true;
+    $('other-tab').hidden = true;
+    return show('view-permission');
+  }
   const inSession = Boolean(state.role);
   const otherTab = inSession && activeTab && state.tabId !== activeTab.id;
 
@@ -91,15 +99,25 @@ $('link-goto-tab').addEventListener('click', async (e) => {
 });
 
 // Live-Updates (Verbindungsstatus, Anzahl Freunde, ...)
-chrome.storage.session.onChanged.addListener((changes) => {
-  if (changes.wt) {
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes.wt) {
     state = changes.wt.newValue || null;
     if (!state) refresh();
     else render();
   }
 });
 
+$('btn-grant').addEventListener('click', () => {
+  // Muss direkt im Klick passieren (ohne vorheriges await), sonst lehnt Firefox ab.
+  chrome.permissions.request(ALL_SITES).then((granted) => {
+    hasHostAccess = granted;
+    render();
+  });
+});
+
 (async () => {
   [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  // Chrome erteilt den Zugriff bei der Installation, Firefox (Manifest V3) nicht immer.
+  hasHostAccess = await chrome.permissions.contains(ALL_SITES);
   await refresh();
 })();
