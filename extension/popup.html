@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <img src="icons/icon48.png" alt="" width="24" height="24" />
+      <h1>Watch Together</h1>
+    </header>
+
+    <!-- Keine Session -->
+    <section id="view-idle" hidden>
+      <button id="btn-start" class="primary">Session starten</button>
+      <div class="divider"><span>oder beitreten</span></div>
+      <form id="form-join">
+        <input id="input-code" placeholder="Code eingeben" autocomplete="off" spellcheck="false" />
+        <button type="submit">Beitreten</button>
+      </form>
+      <p class="hint">Öffne zuerst das Video (z. B. auf YouTube) in diesem Tab.</p>
+    </section>
+
+    <!-- Verbinde ... -->
+    <section id="view-connecting" hidden>
+      <p class="status"><span class="dot pending"></span>Verbinde …</p>
+      <button id="btn-cancel">Abbrechen</button>
+    </section>
+
+    <!-- Host -->
+    <section id="view-host" hidden>
+      <p class="label">Dein Session-Code</p>
+      <div class="code-row">
+        <code id="host-code"></code>
+        <button id="btn-copy" title="Kopieren">Kopieren</button>
+      </div>
+      <p class="status"><span class="dot ok"></span><span id="host-peers"></span></p>
+      <p class="hint">Schick den Code deinen Freunden. Play, Pause und Spulen werden synchronisiert.</p>
+    </section>
+
+    <!-- Gast -->
+    <section id="view-guest" hidden>
+      <p class="status"><span class="dot ok"></span>Verbunden mit <code id="guest-code"></code></p>
+      <button id="btn-open-host" hidden>Video des Hosts öffnen</button>
+      <p class="hint">Play, Pause und Spulen werden mit allen synchronisiert.</p>
+    </section>
+
+    <!-- Fehler -->
+    <section id="view-error" hidden>
+      <p class="status error"><span class="dot err"></span><span id="error-text"></span></p>
+      <button id="btn-reset">Zurück</button>
+    </section>
+
+    <!-- Session läuft in anderem Tab -->
+    <p id="other-tab" class="hint" hidden>
+      Die Session läuft in einem anderen Tab. <a href="#" id="link-goto-tab">Dorthin wechseln</a>
+    </p>
+
+    <button id="btn-leave" class="danger" hidden>Session verlassen</button>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

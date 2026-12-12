@@ -1,0 +1,191 @@
+// Content-Script: läuft in jeder Seite (und jedem iframe), wird aber erst aktiv,
+// wenn dieser Tab zu einer Watch-Together-Session gehört.
+
+(() => {
+  if (window.__watchTogetherLoaded) return;
+  window.__watchTogetherLoaded = true;
+
+  const SCAN_MS = 1000; // wie oft nach dem (neuen) Haupt-Video gesucht wird
+  const ECHO_MS = 1500; // so lange gelten Events, die zum angewendeten Remote-Zustand passen, als Echo
+  const DRIFT_EVENT = 0.4; // Sekunden Abweichung, ab der bei Play/Pause/Seek nachgezogen wird
+  const DRIFT_HEARTBEAT = 1.5; // großzügiger beim regelmäßigen Abgleich
+
+  let active = false;
+  let video = null;
+  let scanTimer = null;
+  let lastApplied = null; // { paused, time, rate, at } – zuletzt von Freunden übernommener Zustand
+
+  // ---------- Video finden ----------
+
+  // Seiten-spezifische Selektoren zuerst, danach: größtes <video> auf der Seite.
+  const SITE_SELECTORS = ['#movie_player video', 'ytd-player video'];
+
+  function findVideo() {
+    for (const sel of SITE_SELECTORS) {
+      const v = document.querySelector(sel);
+      if (v) return v;
+    }
+    let best = null;
+    let bestArea = -1;
+    for (const v of document.querySelectorAll('video')) {
+      const r = v.getBoundingClientRect();
+      const area = r.width * r.height;
+      if (area > bestArea) {
+        best = v;
+        bestArea = area;
+      }
+    }
+    return best;
+  }
+
+  function isAdPlaying() {
+    return Boolean(document.querySelector('#movie_player.ad-showing'));
+  }
+
+  const EVENTS = ['play', 'pause', 'seeked', 'ratechange'];
+
+  function bind(v) {
+    if (video === v) return;
+    if (video) EVENTS.forEach((e) => video.removeEventListener(e, onLocalEvent));
+    video = v;
+    if (video) EVENTS.forEach((e) => video.addEventListener(e, onLocalEvent));
+  }
+
+  function scan() {
+    bind(findVideo());
+  }
+
+  // ---------- Aktivieren / Deaktivieren ----------
+
+  function setActive(on) {
+    if (on === active) return;
+    active = on;
+    if (on) {
+      scan();
+      scanTimer = setInterval(scan, SCAN_MS);
+    } else {
+      clearInterval(scanTimer);
+      bind(null);
+      hidePlayPrompt();
+    }
+  }
+
+  // ---------- Lokale Änderungen -> Freunde ----------
+
+  function currentState(reason) {
+    return {
+      type: 'state',
+      paused: video.paused,
+      time: video.currentTime,
+      rate: video.playbackRate,
+      reason
+    };
+  }
+
+  function sendState(reason) {
+    if (!active || !video || isAdPlaying()) return;
+    chrome.runtime.sendMessage({ kind: 'local-state', state: currentState(reason) }).catch(() => {});
+  }
+
+  // Ist dieses Event nur die Folge davon, dass wir gerade Remote-Zustand angewendet haben?
+  function isEcho() {
+    if (!lastApplied) return false;
+    const age = Date.now() - lastApplied.at;
+    if (age > ECHO_MS) return false;
+    const expected = lastApplied.time + (lastApplied.paused ? 0 : (age / 1000) * lastApplied.rate);
+    return video.paused === lastApplied.paused && Math.abs(video.currentTime - expected) < 0.5;
+  }
+
+  function onLocalEvent() {
+    if (isEcho()) return;
+    hidePlayPrompt();
+    sendState('event');
+  }
+
+  // ---------- Freunde -> lokales Video ----------
+
+  function applyRemote(msg) {
+    if (!video || isAdPlaying()) return;
+
+    const drift = Math.abs(video.currentTime - msg.time);
+    const limit = msg.reason === 'heartbeat' ? DRIFT_HEARTBEAT : DRIFT_EVENT;
+    const needSeek = drift > limit;
+    const needPlayPause = video.paused !== msg.paused;
+    const needRate = msg.rate && video.playbackRate !== msg.rate;
+    if (!needSeek && !needPlayPause && !needRate) return;
+
+    lastApplied = {
+      paused: msg.paused,
+      time: needSeek ? msg.time : video.currentTime,
+      rate: msg.rate || video.playbackRate,
+      at: Date.now()
+    };
+    if (needRate) video.playbackRate = msg.rate;
+    if (needSeek) video.currentTime = msg.time;
+    if (needPlayPause) {
+      if (msg.paused) {
+        video.pause();
+      } else {
+        video.play().catch(() => showPlayPrompt());
+      }
+    }
+  }
+
+  // Browser blockieren Autoplay mit Ton ohne vorherigen Klick -> kleinen Hinweis anzeigen.
+  let prompt = null;
+
+  function showPlayPrompt() {
+    if (prompt || !video) return;
+    prompt = document.createElement('button');
+    prompt.textContent = '▶ Watch Together: Klicken, um mitzuschauen';
+    Object.assign(prompt.style, {
+      position: 'fixed',
+      bottom: '24px',
+      left: '50%',
+      transform: 'translateX(-50%)',
+      zIndex: 2147483647,
+      padding: '12px 20px',
+      border: 'none',
+      borderRadius: '999px',
+      background: '#e5484d',
+      color: '#fff',
+      font: '600 15px system-ui, sans-serif',
+      boxShadow: '0 4px 16px rgba(0,0,0,.35)',
+      cursor: 'pointer'
+    });
+    prompt.addEventListener('click', () => {
+      video?.play().catch(() => {});
+      hidePlayPrompt();
+    });
+    document.documentElement.appendChild(prompt);
+  }
+
+  function hidePlayPrompt() {
+    prompt?.remove();
+    prompt = null;
+  }
+
+  // ---------- Nachrichten vom Service Worker ----------
+
+  chrome.runtime.onMessage.addListener((msg) => {
+    switch (msg?.kind) {
+      case 'session':
+        setActive(msg.active);
+        break;
+      case 'report-state':
+        setActive(true);
+        sendState(msg.reason);
+        break;
+      case 'apply':
+        setActive(true);
+        applyRemote(msg.msg);
+        break;
+    }
+  });
+
+  // Nach dem Laden (z. B. neue Seite im Session-Tab) fragen, ob wir aktiv sein sollen.
+  chrome.runtime
+    .sendMessage({ kind: 'hello' })
+    .then((res) => setActive(Boolean(res?.active)))
+    .catch(() => {});
+})();

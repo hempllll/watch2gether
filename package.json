@@ -1,0 +1,17 @@
+{
+  "name": "watch-together",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chrome-Extension: Videos gemeinsam schauen – Play, Pause und Position per Session-Code synchronisieren.",
+  "scripts": {
+    "test": "node tests/e2e.mjs",
+    "icons": "python3 scripts/make-icons.py",
+    "vendor": "cp node_modules/peerjs/dist/peerjs.min.js extension/vendor/peerjs.min.js",
+    "zip": "cd extension && zip -r ../watch-together.zip . -x '.*'"
+  },
+  "devDependencies": {
+    "peer": "1.0.2",
+    "peerjs": "1.5.5"
+  },
+  "license": "MIT"
+}
