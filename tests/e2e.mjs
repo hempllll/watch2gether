@@ -1,9 +1,9 @@
 // End-to-End-Test: echte Browser mit geladener Extension, lokaler PeerJS-Server statt 0.peerjs.com.
 //
-//   npm test                      Chrome <-> Chrome, und – falls Firefox gefunden wird –
-//                                 Firefox <-> Firefox sowie Chrome <-> Firefox
+//   npm test                 3 Browser im selben Watch Room: Chrome (Anna), Firefox (Ben), Chrome (Cem).
+//                            Ohne Firefox übernimmt Chrome Bens Rolle.
+//   ONLY=chrome npm test     nur Chrome
 //   FIREFOX_BIN=… GECKODRIVER_BIN=… npm test   Firefox/geckodriver explizit angeben
-//   ONLY=chrome npm test          nur Chrome
 //
 // Chrome wird über Playwright gesteuert, Firefox über Selenium + geckodriver.
 import { createRequire } from 'node:module';
@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, dirname, delimiter } from 'node:path';
+import { join, dirname, delimiter, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
@@ -22,26 +22,31 @@ const express = require('express');
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const EXT = join(ROOT, 'extension');
 const FIXTURE = join(ROOT, 'tests', 'fixture');
+const DOCS = join(ROOT, 'docs');
 const VIDEO = join(FIXTURE, 'video.mp4');
 const PEER_PORT = 9123;
 const WEB_PORT = 9124;
-const PAGE_URL = `http://127.0.0.1:${WEB_PORT}/`;
+const ORIGIN = `http://127.0.0.1:${WEB_PORT}`;
+const PAGE_URL = `${ORIGIN}/`;
+const INVITE_BASE = `${ORIGIN}/invite/`;
 const PEER_SERVER = { host: '127.0.0.1', port: PEER_PORT, path: '/', secure: false, config: { iceServers: [] } };
 const GECKO_ID = 'watch2gether@hempllll.github.io';
-const IDLE_TIMEOUT_MS = 10000; // Firefox-Standard: 30 s
+const FIREFOX_IDLE_TIMEOUT_MS = 10000; // Firefox-Standard: 30 s
 
-// ---------- Testvideo + Webserver + PeerServer ----------
+// ---------- Testvideo + Webserver (Testseite + Einladungsseite) + PeerServer ----------
 
 if (!existsSync(VIDEO)) {
-  execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=120:size=320x180:rate=15',
+  execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=300:size=320x180:rate=15',
     '-pix_fmt', 'yuv420p', '-movflags', '+faststart', VIDEO]);
 }
 
 const web = createServer((req, res) => {
-  const file = join(FIXTURE, req.url === '/' ? 'index.html' : req.url.split('?')[0].slice(1));
-  if (!file.startsWith(FIXTURE) || !existsSync(file)) return res.writeHead(404).end();
+  const path = decodeURIComponent(req.url.split(/[?#]/)[0]);
+  const [dir, rel] = path.startsWith('/invite/') ? [DOCS, path.slice('/invite/'.length)] : [FIXTURE, path.slice(1)];
+  const file = normalize(join(dir, rel || 'index.html'));
+  if (!file.startsWith(dir) || !existsSync(file) || statSync(file).isDirectory()) return res.writeHead(404).end();
   const size = statSync(file).size;
-  const type = file.endsWith('.mp4') ? 'video/mp4' : 'text/html';
+  const type = { mp4: 'video/mp4', png: 'image/png' }[file.split('.').pop()] || 'text/html; charset=utf-8';
   const range = req.headers.range?.match(/bytes=(\d+)-(\d*)/);
   if (range) {
     const start = Number(range[1]);
@@ -64,23 +69,47 @@ const tempDir = (prefix) => {
   return d;
 };
 
+// ---------- Prozesse einfrieren (simuliert Absturz / plötzlichen Netzausfall) ----------
+
+function processTree(rootPids) {
+  const rows = execFileSync('ps', ['-eo', 'pid=,ppid=']).toString().trim().split('\n')
+    .map((l) => l.trim().split(/\s+/).map(Number));
+  const all = new Set(rootPids);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [pid, ppid] of rows) if (all.has(ppid) && !all.has(pid)) (all.add(pid), (grew = true));
+  }
+  return [...all];
+}
+
+function pidsMatching(text) {
+  try {
+    return execFileSync('pgrep', ['-f', '--', text]).toString().trim().split('\n').map(Number).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function signal(pids, sig) {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, sig);
+    } catch {
+      /* schon weg */
+    }
+  }
+}
+
 // ---------- Browser-Adapter: gleiche Schnittstelle für Chrome und Firefox ----------
 // ext(fn, arg)  -> führt fn(arg) in einer Extension-Seite aus (mit chrome.*-APIs)
-// page(fn, arg) -> führt fn(arg) in der Testseite mit dem Video aus
+// page(fn, arg) -> führt fn(arg) im Tab mit dem Video aus
+// goto(url)     -> navigiert diesen Tab
 
-// Wird in einer Extension-Seite ausgeführt: Befehl an den Hintergrund schicken.
-const EXT_CALL = async ({ kind, code, pageUrl }) => {
-  let tabId;
-  if (kind === 'start' || kind === 'join') {
-    const tabs = await chrome.tabs.query({});
-    tabId = tabs.find((t) => t.url?.startsWith(pageUrl)).id;
-  }
-  return chrome.runtime.sendMessage({ kind, tabId, code });
-};
-
-async function launchChrome() {
+async function launchChrome(name) {
   const { chromium } = require('playwright');
-  const ctx = await chromium.launchPersistentContext(tempDir('wt-chrome-'), {
+  const profile = tempDir('wt-chrome-');
+  const ctx = await chromium.launchPersistentContext(profile, {
     channel: 'chromium',
     headless: true,
     args: [
@@ -92,19 +121,21 @@ async function launchChrome() {
   });
   const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
   const extId = sw.url().split('/')[2];
-  await sw.evaluate((s) => chrome.storage.local.set({ peerServer: s }), PEER_SERVER);
 
   const videoPage = await ctx.newPage();
   await videoPage.goto(PAGE_URL);
   const ctrlPage = await ctx.newPage();
   await ctrlPage.goto(`chrome-extension://${extId}/popup.html`);
 
-  return {
-    name: 'Chrome',
+  return setup({
+    name,
+    browser: 'Chrome',
     ext: (fn, arg) => ctrlPage.evaluate(fn, arg),
     page: (fn, arg) => videoPage.evaluate(fn, arg),
+    goto: (url) => videoPage.goto(url),
+    pids: () => processTree(pidsMatching(`--user-data-dir=${profile}`)),
     close: () => ctx.close()
-  };
+  });
 }
 
 function findFirefox() {
@@ -123,7 +154,7 @@ function buildXpi() {
   return firefoxXpi;
 }
 
-async function launchFirefox(bins) {
+async function launchFirefox(name, bins) {
   const { Builder } = require('selenium-webdriver');
   const firefox = require('selenium-webdriver/firefox');
   const uuid = crypto.randomUUID();
@@ -132,32 +163,20 @@ async function launchFirefox(bins) {
     .addArguments('-headless')
     .setPreference('extensions.webextensions.uuids', JSON.stringify({ [GECKO_ID]: uuid }))
     .setPreference('media.autoplay.default', 0)
-    .setPreference('media.autoplay.block-webaudio', false)
     .setPreference('media.block-autoplay-until-in-foreground', false)
     .setPreference('media.peerconnection.ice.obfuscate_host_addresses', false)
     .setPreference('media.peerconnection.ice.loopback', true)
     .setPreference('services.settings.server', 'http://127.0.0.1:1/') // keine Remote-Settings-Abfragen
-    .setPreference('extensions.background.idle.timeout', IDLE_TIMEOUT_MS); // Leerlauf-Grenze verkürzen
+    .setPreference('extensions.background.idle.timeout', FIREFOX_IDLE_TIMEOUT_MS);
   // --allow-system-access: erlaubt, per Browser-Kontext einen Tab mit moz-extension:// zu öffnen.
   const service = new firefox.ServiceBuilder(bins.geckodriver).addArguments('--allow-system-access');
   const d = await new Builder().forBrowser('firefox').setFirefoxOptions(options).setFirefoxService(service).build();
+  const profile = (await d.getCapabilities()).get('moz:profile');
 
   await d.installAddon(buildXpi(), true);
   await d.get(PAGE_URL);
   const videoHandle = await d.getWindowHandle();
   let ctrlHandle;
-
-  // WebDriver darf nicht direkt auf moz-extension:// navigieren -> Tab über den Browser-Kontext öffnen.
-  const openCtrlTab = async () => {
-    await d.setContext('chrome');
-    await d.executeScript(
-      'gBrowser.addTab(arguments[0], { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });',
-      `moz-extension://${uuid}/popup.html`
-    );
-    await d.setContext('content');
-    await until(async () => (ctrlHandle = (await d.getAllWindowHandles()).find((h) => h !== videoHandle)), 'Firefox-Steuertab');
-    await until(() => browser.ext(() => document.readyState === 'complete'), 'Firefox-Steuertab geladen');
-  };
 
   // Funktionen als Quelltext übergeben und asynchron ausführen.
   const run = async (handle, fn, arg) => {
@@ -171,10 +190,29 @@ async function launchFirefox(bins) {
     return res?.ok;
   };
 
-  const browser = {
-    name: 'Firefox',
+  // WebDriver darf nicht direkt auf moz-extension:// navigieren -> Tab über den Browser-Kontext öffnen.
+  const openCtrlTab = async () => {
+    await d.setContext('chrome');
+    await d.executeScript(
+      'gBrowser.addTab(arguments[0], { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });',
+      `moz-extension://${uuid}/popup.html`
+    );
+    await d.setContext('content');
+    await until(async () => (ctrlHandle = (await d.getAllWindowHandles()).find((h) => h !== videoHandle)), 'Firefox-Steuertab');
+    await until(() => run(ctrlHandle, () => document.readyState === 'complete'), 'Firefox-Steuertab geladen');
+  };
+  await openCtrlTab();
+
+  return setup({
+    name,
+    browser: 'Firefox',
     ext: (fn, arg) => run(ctrlHandle, fn, arg),
     page: (fn, arg) => run(videoHandle, fn, arg),
+    goto: async (url) => {
+      await d.switchTo().window(videoHandle);
+      await d.get(url);
+    },
+    pids: () => processTree(pidsMatching(profile)),
     close: () => d.quit(),
     // Offene Extension-Seiten halten das Hintergrund-Skript wach -> für den Leerlauf-Test schließen.
     async withoutExtensionPages(fn) {
@@ -187,114 +225,241 @@ async function launchFirefox(bins) {
         await openCtrlTab();
       }
     }
-  };
-  await openCtrlTab();
-  await browser.ext((s) => chrome.storage.local.set({ peerServer: s }), PEER_SERVER);
-  return browser;
+  });
+}
+
+async function setup(b) {
+  await b.ext(
+    ({ server, inviteBase }) => chrome.storage.local.set({ peerServer: server, inviteBase }),
+    { server: PEER_SERVER, inviteBase: INVITE_BASE }
+  );
+  await msg(b, { kind: 'set-nickname', nickname: b.name });
+  b.label = `${b.name} (${b.browser})`;
+  return b;
 }
 
 // ---------- Helfer ----------
 
 async function until(fn, what, timeout = 10000) {
   const end = Date.now() + timeout;
+  let lastError;
   while (Date.now() < end) {
-    const v = await fn();
-    if (v) return v;
-    await new Promise((r) => setTimeout(r, 100));
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch (err) {
+      lastError = err; // z. B. während einer Navigation
+    }
+    await new Promise((r) => setTimeout(r, 150));
   }
-  throw new Error(`Timeout: ${what}`);
+  throw new Error(`Timeout: ${what}${lastError ? ` (zuletzt: ${lastError.message})` : ''}`);
 }
 
-const call = (b, kind, extra = {}) => b.ext(EXT_CALL, { kind, pageUrl: PAGE_URL, ...extra });
-const stateOf = (b) => call(b, 'get-state');
-const video = (b) => b.page(() => { const v = document.querySelector('video'); return { paused: v.paused, time: v.currentTime }; });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Nachricht an das Hintergrund-Skript; tabId: 'main' = der Tab mit Video/Einladungsseite.
+const msg = (b, message) =>
+  b.ext(
+    async ({ message, origin }) => {
+      if (message.tabId === 'main') {
+        const tabs = await chrome.tabs.query({});
+        message.tabId = tabs.find((t) => t.url?.startsWith(origin)).id;
+      }
+      return chrome.runtime.sendMessage(message);
+    },
+    { message, origin: ORIGIN }
+  );
+
+const stateOf = (b) => msg(b, { kind: 'get-state' });
+const video = (b) => b.page(() => { const v = document.querySelector('video'); return v && { paused: v.paused, time: v.currentTime, ready: v.readyState >= 1 }; });
+const toasts = (b) => b.page(() => [...document.querySelectorAll('[data-wt-toast]')].map((t) => t.textContent));
+const names = (s) => s.members.map((m) => m.name).sort().join(',');
+
+async function connected(b, count, timeout) {
+  let last;
+  try {
+    return await until(async () => {
+      const s = (last = await stateOf(b));
+      return s.status === 'connected' && s.members.length === count ? s : null;
+    }, `${b.label}: verbunden mit ${count} im Raum`, timeout);
+  } catch (err) {
+    const { rooms, ...rest } = last || {};
+    err.message += `\n    letzter Zustand: ${JSON.stringify(rest)}`;
+    throw err;
+  }
+}
+
+async function videoReady(b) {
+  await until(async () => (await video(b))?.ready, `${b.label}: Video geladen`);
+}
 
 async function step(name, fn) {
   process.stdout.write(`  • ${name} … `);
+  const t = Date.now();
   await fn();
-  console.log('ok');
+  console.log(`ok (${((Date.now() - t) / 1000).toFixed(1)} s)`);
+}
+
+// Prüft, dass a und b synchron spielen/pausieren.
+async function checkSync(from, to) {
+  await from.page(() => document.querySelector('video').play());
+  await until(async () => !(await video(to)).paused, `${to.label} spielt, nachdem ${from.label} Play drückt`);
+  await from.page(() => { const v = document.querySelector('video'); v.pause(); v.currentTime = 100; });
+  await until(async () => { const v = await video(to); return v.paused && Math.abs(v.time - 100) < 0.5; }, `${to.label} pausiert bei 100 s`);
 }
 
 // ---------- Szenario ----------
 
-async function scenario(launchHost, launchGuest, { longIdle = false } = {}) {
-  const host = await launchHost();
-  const guest = await launchGuest();
-  console.log(`\n${host.name} (Host) <-> ${guest.name} (Gast)`);
+async function scenario(anna, ben, cem) {
+  console.log(`\nWatch Room mit ${anna.label}, ${ben.label}, ${cem.label}`);
+  const everyone = [anna, ben, cem];
+  await Promise.all(everyone.map(videoReady));
+  let roomId;
+  let frozen = null;
+
   try {
-    await until(() => host.page(() => document.querySelector('video').readyState >= 1), 'Video geladen (Host)');
-    await until(() => guest.page(() => document.querySelector('video').readyState >= 1), 'Video geladen (Gast)');
-    let code;
-
-    await step('Host startet Session', async () => {
-      await call(host, 'start');
-      const s = await until(async () => { const s = await stateOf(host); return s.status === 'connected' && s.code ? s : null; }, 'Host verbunden');
-      code = s.code;
-      assert.match(code, /^[A-Z2-9]{8}$/);
+    await step('Anna erstellt den Raum „Filmabend“', async () => {
+      await msg(anna, { kind: 'create-room', name: 'Filmabend', tabId: 'main' });
+      const s = await connected(anna, 1);
+      roomId = s.roomId;
+      assert.match(roomId, /^[A-Z2-9]{20}$/);
+      assert.equal(s.roomName, 'Filmabend');
+      assert.equal(s.rooms[0].id, roomId, 'Raum ist gespeichert');
     });
 
-    await step('Gast tritt mit Code bei (mit Bindestrich, klein geschrieben)', async () => {
-      await call(guest, 'join', { code: `${code.slice(0, 4)}-${code.slice(4)}`.toLowerCase() });
-      await until(async () => (await stateOf(guest)).status === 'connected', 'Gast verbunden');
-      await until(async () => (await stateOf(host)).peers === 1, 'Host sieht 1 Freund');
+    await step('Ben öffnet den Einladungslink, klickt „Beitreten“ und landet beim Video', async () => {
+      const link = await anna.ext(({ base, id }) => inviteLink(base, id, 'Filmabend'), { base: INVITE_BASE, id: roomId });
+      await ben.goto(link);
+      await until(() => ben.page(() => {
+        const b = document.querySelector('#wt-join');
+        return b && b.textContent.includes('Filmabend') && (b.click(), true);
+      }), 'Beitreten-Button auf der Einladungsseite');
+      await until(async () => (await ben.page(() => location.href)) === PAGE_URL, 'Ben wird zum Video weitergeleitet');
+      await videoReady(ben);
+      const s = await connected(ben, 2);
+      assert.equal(names(s), 'Anna,Ben');
+      assert.equal(s.roomName, 'Filmabend');
+      await connected(anna, 2);
     });
 
-    await step('Host: Play -> Gast spielt', async () => {
-      await host.page(() => document.querySelector('video').play());
-      await until(async () => !(await video(guest)).paused, 'Gast spielt');
+    await step('Sync: Anna drückt Play/Pause, Ben folgt (und umgekehrt)', async () => {
+      await checkSync(anna, ben);
+      await checkSync(ben, anna);
     });
 
-    await step('Host: Pause + Sprung auf 42 s -> Gast pausiert bei ~42 s', async () => {
-      await host.page(() => { const v = document.querySelector('video'); v.pause(); v.currentTime = 42; });
-      await until(async () => { const v = await video(guest); return v.paused && Math.abs(v.time - 42) < 0.5; }, 'Gast bei 42 s pausiert');
+    await step('Hinweis im Video: „Ben hat pausiert“ bei Anna', async () => {
+      await ben.page(() => document.querySelector('video').play());
+      await until(async () => !(await video(anna)).paused, 'Anna spielt');
+      await ben.page(() => document.querySelector('video').pause());
+      await until(async () => (await toasts(anna)).some((t) => t === 'Ben hat pausiert'), 'Toast bei Anna');
     });
 
-    await step('Gast: Sprung auf 10 s + Play -> Host folgt', async () => {
-      await guest.page(async () => { const v = document.querySelector('video'); v.currentTime = 10; await v.play(); });
-      await until(async () => { const v = await video(host); return !v.paused && Math.abs(v.time - 10) < 1.5; }, 'Host spielt ab ~10 s');
+    await step('Cem tritt per Code bei (klein geschrieben, mit Bindestrichen)', async () => {
+      const typed = await cem.ext((id) => formatRoomCode(id).toLowerCase(), roomId);
+      const invite = await cem.ext((t) => parseInvite(t), typed);
+      assert.equal(invite.roomId, roomId);
+      await msg(cem, { kind: 'join-room', roomId: invite.roomId, tabId: 'main' });
+      for (const b of everyone) assert.equal(names(await connected(b, 3)), 'Anna,Ben,Cem');
+      await until(async () => (await toasts(anna)).some((t) => t === 'Cem ist beigetreten'), 'Toast „Cem ist beigetreten“');
     });
 
-    await step('Gast kennt die URL des Hosts', async () => {
-      assert.equal((await stateOf(guest)).hostUrl, PAGE_URL);
+    await step('Ben benennt den Raum um -> bei allen „Kinoabend“, auch gespeichert', async () => {
+      await msg(ben, { kind: 'rename-room', roomId, name: 'Kinoabend' });
+      for (const b of everyone) {
+        await until(async () => {
+          const s = await stateOf(b);
+          return s.roomName === 'Kinoabend' && s.rooms.find((r) => r.id === roomId)?.name === 'Kinoabend';
+        }, `${b.label}: neuer Name`);
+      }
     });
 
-    await step('Heartbeat: Positionen bleiben synchron (< 1,5 s)', async () => {
-      await new Promise((r) => setTimeout(r, 4000));
-      const [a, b] = [await video(host), await video(guest)];
-      assert.ok(!a.paused && !b.paused, 'beide spielen');
-      assert.ok(Math.abs(a.time - b.time) < 1.5, `Abweichung ${Math.abs(a.time - b.time).toFixed(2)} s`);
+    await step('Ben ändert seinen Spitznamen -> „Benny“ bei allen', async () => {
+      await msg(ben, { kind: 'set-nickname', nickname: 'Benny' });
+      for (const b of everyone) await until(async () => names(await stateOf(b)) === 'Anna,Benny,Cem', `${b.label}: Benny`);
     });
 
-    if (longIdle) {
-      // Firefox beendet untätige Hintergrund-Skripte (Standard 30 s, hier 10 s) – die Session muss das überleben.
-      await step(`Pause ohne Aktion, länger als Firefox' Leerlauf-Grenze -> Verbindung steht noch`, async () => {
-        await host.page(() => document.querySelector('video').pause());
-        await until(async () => (await video(guest)).paused, 'Gast pausiert');
-        const wait = () => new Promise((r) => setTimeout(r, IDLE_TIMEOUT_MS * 2.5));
-        await (host.withoutExtensionPages && guest.withoutExtensionPages
-          ? host.withoutExtensionPages(() => guest.withoutExtensionPages(wait))
-          : wait());
-        assert.equal((await stateOf(guest)).status, 'connected');
-        assert.equal((await stateOf(host)).peers, 1);
-        await guest.page(() => document.querySelector('video').play());
-        await until(async () => !(await video(host)).paused, 'Host spielt nach Pause');
+    const firefoxPeers = everyone.filter((b) => b.withoutExtensionPages);
+    if (firefoxPeers.length) {
+      await step('Firefox: Raum übersteht die Leerlauf-Grenze des Hintergrund-Skripts', async () => {
+        let wrap = () => sleep(FIREFOX_IDLE_TIMEOUT_MS * 2.5);
+        for (const b of firefoxPeers) {
+          const inner = wrap;
+          wrap = () => b.withoutExtensionPages(inner);
+        }
+        await wrap();
+        for (const b of everyone) await connected(b, 3);
+        await checkSync(anna, firefoxPeers[0]);
       });
     }
 
-    await step('Falscher Code -> verständliche Fehlermeldung', async () => {
-      await call(guest, 'join', { code: 'ZZZZ-ZZZZ' });
-      const s = await until(async () => { const s = await stateOf(guest); return s.status === 'error' ? s : null; }, 'Fehler');
-      assert.match(s.error, /nicht gefunden/);
-      await until(async () => (await stateOf(host)).peers === 0, 'Host sieht 0 Freunde');
+    await step('Host Anna verlässt den Raum -> automatisch neuer Host, Rest bleibt verbunden', async () => {
+      assert.equal((await stateOf(anna)).role, 'host');
+      await msg(anna, { kind: 'leave' });
+      for (const b of [ben, cem]) assert.equal(names(await connected(b, 2, 15000)), 'Benny,Cem');
+      const roles = [(await stateOf(ben)).role, (await stateOf(cem)).role].sort();
+      assert.deepEqual(roles, ['guest', 'host']);
+      await checkSync(ben, cem);
     });
 
-    await step('Verlassen setzt Zustand zurück', async () => {
-      await call(host, 'leave');
-      assert.equal((await stateOf(host)).role, null);
+    await step('Anna tritt dem gespeicherten Raum wieder bei', async () => {
+      const s = await stateOf(anna);
+      assert.equal(s.roomId, null);
+      assert.equal(s.rooms.find((r) => r.id === roomId)?.name, 'Kinoabend');
+      await msg(anna, { kind: 'join-room', roomId, tabId: 'main' });
+      for (const b of everyone) await connected(b, 3, 15000);
+      await checkSync(anna, ben);
+    });
+
+    let survivors;
+    await step('Host stürzt ab (Prozess eingefroren) -> neuer Host in wenigen Sekunden', async () => {
+      const host = (await Promise.all(everyone.map(async (b) => [(await stateOf(b)).role, b]))).find(([r]) => r === 'host')[1];
+      survivors = everyone.filter((b) => b !== host);
+      frozen = host.pids();
+      assert.ok(frozen.length, 'Prozesse des Hosts gefunden');
+      signal(frozen, 'SIGSTOP');
+      const t = Date.now();
+      for (const b of survivors) await connected(b, 2, 20000);
+      console.log(`[${host.name} eingefroren, nach ${((Date.now() - t) / 1000).toFixed(1)} s neu verbunden] `);
+      await checkSync(survivors[0], survivors[1]);
+    });
+
+    await step('Neu beitreten, während der abgestürzte Host noch seine Adresse blockiert', async () => {
+      const [stay, rejoin] = survivors;
+      await msg(rejoin, { kind: 'leave' });
+      await connected(stay, 1, 15000);
+      await msg(rejoin, { kind: 'join-room', roomId, tabId: 'main' });
+      await connected(rejoin, 2, 25000);
+      await connected(stay, 2, 5000);
+      await checkSync(rejoin, stay);
+    });
+
+    await step('Neuen Link erzeugen -> alle ziehen mit, alter Code ist ersetzt', async () => {
+      const [a, b] = survivors;
+      await msg(a, { kind: 'regenerate-link' });
+      const sa = await until(async () => { const s = await stateOf(a); return s.roomId !== roomId && s.status === 'connected' && s.members.length === 2 ? s : null; }, 'a im neuen Raum', 20000);
+      const sb = await until(async () => { const s = await stateOf(b); return s.roomId === sa.roomId && s.status === 'connected' && s.members.length === 2 ? s : null; }, 'b zieht mit', 20000);
+      assert.equal(sb.roomName, 'Kinoabend');
+      assert.ok(!sb.rooms.some((r) => r.id === roomId), 'alter Raum ersetzt');
+      assert.ok(sb.rooms.some((r) => r.id === sa.roomId), 'neuer Raum gespeichert');
+      await checkSync(a, b);
+    });
+
+    await step('Raum verlassen und gespeicherten Raum entfernen', async () => {
+      const [a] = survivors;
+      const id = (await stateOf(a)).roomId;
+      await msg(a, { kind: 'leave' });
+      assert.equal((await stateOf(a)).status, 'idle');
+      await msg(a, { kind: 'remove-room', roomId: id });
+      assert.ok(!(await stateOf(a)).rooms.some((r) => r.id === id));
+    });
+
+    await step('Ungültiger Code wird abgelehnt', async () => {
+      assert.equal(await cem.ext((t) => parseInvite(t), 'ABCD-1234'), null);
+      assert.equal(await cem.ext((t) => parseInvite(t), 'https://example.org/#x=1'), null);
     });
   } finally {
-    await host.close().catch(() => {});
-    await guest.close().catch(() => {});
+    if (frozen) signal(frozen, 'SIGKILL');
+    await Promise.all(everyone.map((b) => (frozen && b.pids().length === 0 ? null : b.close().catch(() => {}))));
   }
 }
 
@@ -303,15 +468,15 @@ async function scenario(launchHost, launchGuest, { longIdle = false } = {}) {
 let failed = false;
 try {
   const ff = process.env.ONLY === 'chrome' ? null : findFirefox();
-  const launchFF = () => launchFirefox(ff);
-
-  if (process.env.ONLY !== 'firefox') await scenario(launchChrome, launchChrome);
-  if (ff) {
-    await scenario(launchFF, launchFF, { longIdle: true });
-    await scenario(launchChrome, launchFF);
-  } else if (process.env.ONLY !== 'chrome') {
-    console.log('\n(Firefox/geckodriver nicht gefunden – Firefox-Tests übersprungen. Siehe README.)');
+  if (!ff && process.env.ONLY !== 'chrome') {
+    console.log('(Firefox/geckodriver nicht gefunden – Ben läuft in Chrome. Siehe README.)');
   }
+  const [anna, ben, cem] = await Promise.all([
+    launchChrome('Anna'),
+    ff ? launchFirefox('Ben', ff) : launchChrome('Ben'),
+    launchChrome('Cem')
+  ]);
+  await scenario(anna, ben, cem);
   console.log('\nAlle Tests bestanden.');
 } catch (err) {
   failed = true;

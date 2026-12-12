@@ -7,22 +7,28 @@ function toBackground(kind, payload) {
 }
 
 const rtc = createRtc({
-  onStatus: (patch) => toBackground('status', patch),
+  onStatus: (patch) => toBackground('status', { patch }),
   onRemote: (msg) => toBackground('remote', { msg }),
-  onNeedState: (reason) => toBackground('need-state', { reason })
+  onNeedState: (reason) => toBackground('need-state', { reason }),
+  onEvent: (text) => toBackground('event', { text }),
+  onMeta: (name) => toBackground('meta', { name }),
+  onMove: (roomId) => toBackground('move', { roomId })
 });
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.target !== 'offscreen') return;
   switch (msg.cmd) {
-    case 'host':
-      rtc.host(msg.server);
-      break;
     case 'join':
-      rtc.join(msg.code, msg.server);
+      rtc.join(msg.options);
       break;
     case 'send':
       rtc.send(msg.msg);
+      break;
+    case 'broadcast':
+      rtc.broadcast(msg.msg);
+      break;
+    case 'nick':
+      rtc.setNick(msg.nick);
       break;
     case 'leave':
       rtc.leave();

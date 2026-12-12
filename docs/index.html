@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Watch Together – Einladung</title>
+    <meta name="description" content="Videos gemeinsam mit Freunden schauen – Play, Pause und Spulen werden synchronisiert." />
+    <link rel="icon" href="icon128.png" />
+    <style>
+      :root {
+        --bg: #f6f6f8;
+        --card: #fff;
+        --fg: #1c1c1f;
+        --muted: #6b6b76;
+        --line: #e4e4e9;
+        --accent: #e5484d;
+        --ok: #30a46c;
+        --field: #f4f4f6;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #111113;
+          --card: #18181b;
+          --fg: #ececf0;
+          --muted: #9d9da8;
+          --line: #2e2e34;
+          --field: #232328;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 32px 16px;
+        background: var(--bg);
+        color: var(--fg);
+        font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
+      }
+      main {
+        width: 100%;
+        max-width: 520px;
+        padding: 32px;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        background: var(--card);
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 20px;
+      }
+      header img {
+        width: 40px;
+        height: 40px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 22px;
+      }
+      h2 {
+        margin: 28px 0 8px;
+        font-size: 16px;
+      }
+      p {
+        margin: 0 0 12px;
+      }
+      .muted {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .room {
+        margin: 0 0 20px;
+        font-size: 18px;
+      }
+      .code {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 6px;
+        background: var(--field);
+        font: 600 14px ui-monospace, 'SF Mono', Consolas, monospace;
+        letter-spacing: 0.04em;
+        user-select: all;
+      }
+      .wt-button {
+        width: 100%;
+        padding: 14px 18px;
+        border: none;
+        border-radius: 10px;
+        background: var(--accent);
+        color: #fff;
+        font: inherit;
+        font-weight: 650;
+        cursor: pointer;
+      }
+      .wt-button:disabled {
+        opacity: 0.7;
+        cursor: default;
+      }
+      .wt-ok {
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: var(--field);
+      }
+      ol {
+        margin: 0 0 12px;
+        padding-left: 22px;
+      }
+      li {
+        margin-bottom: 6px;
+      }
+      a {
+        color: var(--accent);
+      }
+      /* Ist die Extension installiert, setzt sie data-wt-installed -> Anleitung ausblenden. */
+      [data-wt-installed] .only-without-extension {
+        display: none;
+      }
+      html:not([data-wt-installed]) #wt-join-slot {
+        display: none;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="icon128.png" alt="" />
+        <h1>Watch Together</h1>
+      </header>
+
+      <div id="invite" hidden>
+        <p class="room">Du wurdest in den Watch Room <strong id="room-name"></strong> eingeladen.</p>
+      </div>
+      <p id="intro">
+        Videos gemeinsam mit Freunden schauen: Play, Pause und Spulen werden automatisch bei allen im Raum
+        synchronisiert – auf YouTube und vielen anderen Seiten.
+      </p>
+
+      <!-- Wird von der Extension befüllt (Beitreten-Button / Status) -->
+      <div id="wt-join-slot"></div>
+
+      <section class="only-without-extension">
+        <h2>1. Extension installieren</h2>
+        <p><strong>Chrome</strong> (auch Edge, Brave, Opera):</p>
+        <ol>
+          <li>
+            <a href="https://github.com/hempllll/watch2gether/archive/refs/heads/main.zip">ZIP herunterladen</a> und
+            entpacken.
+          </li>
+          <li><code>chrome://extensions</code> öffnen und oben rechts den <em>Entwicklermodus</em> einschalten.</li>
+          <li><em>„Entpackte Erweiterung laden“</em> klicken und den Ordner <code>extension</code> wählen.</li>
+        </ol>
+        <p><strong>Firefox:</strong></p>
+        <ol>
+          <li>Die <code>.xpi</code>-Datei von der Person holen, die dich eingeladen hat, und in Firefox ziehen.</li>
+          <li>
+            Oder zum Ausprobieren: ZIP wie oben, dann <code>about:debugging#/runtime/this-firefox</code> →
+            <em>„Temporäres Add-on laden…“</em> → <code>extension/manifest.json</code>.
+          </li>
+        </ol>
+        <h2>2. Diese Seite neu laden</h2>
+        <p>Danach erscheint hier ein Button zum Beitreten.</p>
+        <p class="muted" id="code-hint" hidden>
+          Alternativ diesen Code im Extension-Popup ins Feld „Einladungslink oder Code“ eingeben:
+          <span class="code" id="room-code"></span>
+        </p>
+      </section>
+
+      <p class="muted" style="margin-top: 24px">
+        Open Source auf <a href="https://github.com/hempllll/watch2gether">GitHub</a>. Die Raum-ID steht nur hinter dem
+        <code>#</code> in der Adresse und wird nicht an diesen Server übertragen.
+      </p>
+    </main>
+
+    <script>
+      // Nur Anzeige – das Beitreten übernimmt die Extension.
+      function show() {
+        const params = new URLSearchParams(location.hash.slice(1));
+        const roomId = (params.get('r') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const valid = /^[A-Z2-9]{20}$/.test(roomId);
+        document.getElementById('invite').hidden = !valid;
+        document.getElementById('intro').hidden = valid;
+        document.getElementById('code-hint').hidden = !valid;
+        if (valid) {
+          const name = params.get('n') || 'Watch Room';
+          document.getElementById('room-name').textContent = `„${name}“`;
+          document.getElementById('room-code').textContent = roomId.replace(/(.{5})(?=.)/g, '$1-');
+          document.title = `Einladung: ${name} – Watch Together`;
+        }
+      }
+      window.addEventListener('hashchange', show);
+      show();
+    </script>
+  </body>
+</html>

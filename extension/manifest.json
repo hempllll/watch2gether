@@ -1,16 +1,28 @@
 {
   "manifest_version": 3,
   "name": "Watch Together",
-  "version": "0.2.0",
-  "description": "Videos gemeinsam schauen: Play, Pause und Position per Session-Code synchronisieren (YouTube und andere Seiten mit HTML5-Player).",
-  "permissions": ["storage", "tabs", "scripting", "offscreen"],
-  "host_permissions": ["<all_urls>"],
+  "version": "0.3.0",
+  "description": "Videos gemeinsam schauen: Watch Rooms per Einladungslink, Play/Pause/Position synchron (YouTube und HTML5-Player).",
+  "permissions": [
+    "storage",
+    "tabs",
+    "scripting",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   },
   "background": {
     "service_worker": "background.js",
-    "scripts": ["vendor/peerjs.min.js", "rtc.js", "background.js"]
+    "scripts": [
+      "vendor/peerjs.min.js",
+      "shared.js",
+      "rtc.js",
+      "background.js"
+    ]
   },
   "action": {
     "default_popup": "popup.html",
@@ -18,9 +30,23 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
       "all_frames": true,
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "shared.js",
+        "invite.js"
+      ],
       "run_at": "document_idle"
     }
   ],
@@ -34,7 +60,9 @@
       "id": "watch2gether@hempllll.github.io",
       "strict_min_version": "128.0",
       "data_collection_permissions": {
-        "required": ["none"]
+        "required": [
+          "none"
+        ]
       }
     }
   }

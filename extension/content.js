@@ -111,6 +111,7 @@
 
   function onLocalEvent() {
     if (isEcho()) return;
+    lastApplied = null; // eigene Aktion -> spätere Events sind kein Echo des letzten Syncs mehr
     hidePlayPrompt();
     sendState('event');
   }
@@ -142,6 +143,63 @@
         video.play().catch(() => showPlayPrompt());
       }
     }
+
+    // Wer hat was gemacht? Nur bei echten Aktionen, nicht beim regelmäßigen Abgleich.
+    if (msg.reason === 'event' && msg.by) {
+      if (needPlayPause) showToast(`${msg.by} hat ${msg.paused ? 'pausiert' : 'abgespielt'}`);
+      else if (needSeek) showToast(`${msg.by} hat zu ${formatTime(msg.time)} gespult`);
+    }
+  }
+
+  function formatTime(seconds) {
+    const s = Math.floor(seconds);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const pad = (n) => String(n).padStart(2, '0');
+    return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+  }
+
+  // ---------- Kurze Hinweise im Video ("Lisa hat pausiert") ----------
+
+  let toastBox = null;
+
+  function showToast(text) {
+    // Im Vollbild ist nur das Vollbild-Element sichtbar -> Hinweise dort anzeigen.
+    const parent = document.fullscreenElement || document.documentElement;
+    if (!toastBox || toastBox.parentNode !== parent) {
+      toastBox?.remove();
+      toastBox = document.createElement('div');
+      toastBox.setAttribute('data-wt-toasts', '');
+      Object.assign(toastBox.style, {
+        position: 'fixed',
+        top: '16px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        zIndex: 2147483647,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: '6px',
+        pointerEvents: 'none'
+      });
+      parent.appendChild(toastBox);
+    }
+    const toast = document.createElement('div');
+    toast.setAttribute('data-wt-toast', '');
+    toast.textContent = text;
+    Object.assign(toast.style, {
+      padding: '8px 14px',
+      borderRadius: '999px',
+      background: 'rgba(20, 20, 24, 0.85)',
+      color: '#fff',
+      font: '500 14px system-ui, sans-serif',
+      boxShadow: '0 2px 10px rgba(0,0,0,.3)',
+      transition: 'opacity .3s',
+      opacity: '1'
+    });
+    toastBox.appendChild(toast);
+    setTimeout(() => (toast.style.opacity = '0'), 3000);
+    setTimeout(() => toast.remove(), 3400);
   }
 
   // Browser blockieren Autoplay mit Ton ohne vorherigen Klick -> kleinen Hinweis anzeigen.
@@ -192,6 +250,10 @@
       case 'apply':
         setActive(true);
         applyRemote(msg.msg);
+        break;
+      case 'toast':
+        // Beitreten/Verlassen: nur im obersten Frame anzeigen, sonst doppelt.
+        if (active && window === window.top) showToast(msg.text);
         break;
     }
   });
