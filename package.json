@@ -1,15 +1,14 @@
 {
   "name": "watch-together",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Browser-Extension für Chrome und Firefox: Videos gemeinsam schauen – Play, Pause und Position per Session-Code synchronisieren.",
+  "description": "Browser-Extension für Chrome und Firefox: Watch Rooms – Videos gemeinsam schauen, Play/Pause/Position synchron.",
   "scripts": {
     "test": "node tests/e2e.mjs",
     "icons": "python3 scripts/make-icons.py",
     "vendor": "cp node_modules/peerjs/dist/peerjs.min.js extension/vendor/peerjs.min.js",
     "zip": "cd extension && zip -r ../watch-together.zip . -x '.*'",
     "test:chrome": "ONLY=chrome node tests/e2e.mjs",
-    "test:firefox": "ONLY=firefox node tests/e2e.mjs",
     "firefox:run": "npx --yes web-ext run --source-dir extension",
     "firefox:sign": "npx --yes web-ext sign --source-dir extension --channel unlisted"
   },

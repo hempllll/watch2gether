@@ -8,7 +8,17 @@
     <header>
       <img src="icons/icon48.png" alt="" width="24" height="24" />
       <h1>Watch Together</h1>
+      <button id="btn-nick" class="chip" title="Spitznamen ändern"></button>
     </header>
+
+    <!-- Spitzname bearbeiten -->
+    <form id="form-nick" class="inline-form" hidden>
+      <label for="input-nick">Dein Spitzname (in allen Räumen sichtbar)</label>
+      <div class="row">
+        <input id="input-nick" maxlength="24" autocomplete="off" spellcheck="false" />
+        <button type="submit" class="primary">OK</button>
+      </div>
+    </form>
 
     <!-- Firefox: Zugriff auf Webseiten muss einmal erlaubt werden -->
     <section id="view-permission" hidden>
@@ -16,39 +26,51 @@
       <button id="btn-grant" class="primary">Zugriff erlauben</button>
     </section>
 
-    <!-- Keine Session -->
-    <section id="view-idle" hidden>
-      <button id="btn-start" class="primary">Session starten</button>
-      <div class="divider"><span>oder beitreten</span></div>
-      <form id="form-join">
-        <input id="input-code" placeholder="Code eingeben" autocomplete="off" spellcheck="false" />
+    <!-- Nicht in einem Raum -->
+    <section id="view-home" hidden>
+      <h2>Meine Räume</h2>
+      <ul id="room-list"></ul>
+      <p id="room-list-empty" class="hint" hidden>Noch keine Räume. Erstelle einen oder tritt per Link bei.</p>
+
+      <form id="form-create" class="row">
+        <input id="input-room-name" placeholder="Name für neuen Raum" maxlength="40" autocomplete="off" />
+        <button type="submit" class="primary">Erstellen</button>
+      </form>
+
+      <div class="divider"><span>oder</span></div>
+
+      <form id="form-join" class="row">
+        <input id="input-invite" placeholder="Einladungslink oder Code" autocomplete="off" spellcheck="false" />
         <button type="submit">Beitreten</button>
       </form>
-      <p class="hint">Öffne zuerst das Video (z. B. auf YouTube) in diesem Tab.</p>
+      <p id="join-error" class="hint error-text" hidden>Das ist kein gültiger Link oder Code.</p>
+      <p class="hint">Der Raum gilt für den aktuellen Tab. Öffne dort das Video (z. B. auf YouTube).</p>
     </section>
 
-    <!-- Verbinde ... -->
-    <section id="view-connecting" hidden>
-      <p class="status"><span class="dot pending"></span>Verbinde …</p>
-      <button id="btn-cancel">Abbrechen</button>
-    </section>
-
-    <!-- Host -->
-    <section id="view-host" hidden>
-      <p class="label">Dein Session-Code</p>
-      <div class="code-row">
-        <code id="host-code"></code>
-        <button id="btn-copy" title="Kopieren">Kopieren</button>
+    <!-- Im Raum -->
+    <section id="view-room" hidden>
+      <div class="room-head">
+        <h2 id="room-title"></h2>
+        <button id="btn-rename" class="icon" title="Raum umbenennen">✎</button>
       </div>
-      <p class="status"><span class="dot ok"></span><span id="host-peers"></span></p>
-      <p class="hint">Schick den Code deinen Freunden. Play, Pause und Spulen werden synchronisiert.</p>
-    </section>
+      <form id="form-rename" class="row" hidden>
+        <input id="input-rename" maxlength="40" autocomplete="off" />
+        <button type="submit" class="primary">OK</button>
+      </form>
 
-    <!-- Gast -->
-    <section id="view-guest" hidden>
-      <p class="status"><span class="dot ok"></span>Verbunden mit <code id="guest-code"></code></p>
-      <button id="btn-open-host" hidden>Video des Hosts öffnen</button>
-      <p class="hint">Play, Pause und Spulen werden mit allen synchronisiert.</p>
+      <p class="status"><span id="status-dot" class="dot"></span><span id="status-text"></span></p>
+      <ul id="member-list" class="members"></ul>
+
+      <button id="btn-copy-link" class="primary">Einladungslink kopieren</button>
+      <button id="btn-open-video" hidden>Video des Raums öffnen</button>
+
+      <div class="room-foot">
+        <button id="btn-regenerate" class="link">Neuen Link erzeugen</button>
+      </div>
+      <p id="regenerate-confirm" class="hint" hidden>
+        Alte Links funktionieren danach nicht mehr. Alle, die gerade im Raum sind, ziehen automatisch mit.
+        <button id="btn-regenerate-yes" class="link">Ja, neuen Link erzeugen</button>
+      </p>
     </section>
 
     <!-- Fehler -->
@@ -57,13 +79,14 @@
       <button id="btn-reset">Zurück</button>
     </section>
 
-    <!-- Session läuft in anderem Tab -->
+    <!-- Raum läuft in anderem Tab -->
     <p id="other-tab" class="hint" hidden>
-      Die Session läuft in einem anderen Tab. <a href="#" id="link-goto-tab">Dorthin wechseln</a>
+      Du bist in einem anderen Tab im Raum. <a href="#" id="link-goto-tab">Dorthin wechseln</a>
     </p>
 
-    <button id="btn-leave" class="danger" hidden>Session verlassen</button>
+    <button id="btn-leave" class="danger" hidden>Raum verlassen</button>
 
+    <script src="shared.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

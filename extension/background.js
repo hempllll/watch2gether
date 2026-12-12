@@ -1,15 +1,24 @@
 // Hintergrund-Skript (Chrome: Service Worker, Firefox: Event Page).
-// Hält den Session-Zustand und leitet Nachrichten weiter zwischen Popup,
-// Content-Script (im Video-Tab) und der WebRTC-Schicht (rtc.js).
+// Hält den Zustand des aktuellen Raums, die gespeicherten Räume und den Spitznamen und leitet
+// Nachrichten weiter zwischen Popup, Content-Script (im Video-Tab) und WebRTC-Schicht (rtc.js).
 
+/* global createRtc, generateRoomId, isRoomId, parseInvite, cleanNick, cleanRoomName, DEFAULT_INVITE_BASE */
+
+// Chrome-Service-Worker lädt shared.js hier, Firefox über "background.scripts" im Manifest.
+if (typeof importScripts === 'function' && typeof generateRoomId === 'undefined') importScripts('shared.js');
+
+// ---------- Zustand ----------
+
+// Aktueller Raum (flüchtig, chrome.storage.session)
 const IDLE = {
-  role: null, // 'host' | 'guest' | null
-  code: null, // Session-Code, z. B. "K7QF2M9X"
-  tabId: null, // Tab, in dem die Session läuft
-  status: 'idle', // 'idle' | 'connecting' | 'connected' | 'error'
-  peers: 0, // Host: Anzahl verbundener Freunde
+  roomId: null,
+  roomName: null,
+  tabId: null, // Tab, in dem man im Raum ist
+  status: 'idle', // 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'
+  role: null, // 'host' | 'guest' – nur zur Info, für die Nutzer egal
+  members: [], // [{ id, name, self }]
   error: null,
-  hostUrl: null // Gast: Seite, die der Host gerade schaut
+  roomUrl: null // Seite, die im Raum zuletzt geschaut wurde
 };
 
 async function getState() {
@@ -17,26 +26,83 @@ async function getState() {
   return { ...IDLE, ...wt };
 }
 
-async function setState(patch) {
-  const next = { ...(await getState()), ...patch };
-  await chrome.storage.session.set({ wt: next });
-  return next;
+// Nacheinander ausführen: Lesen-Ändern-Schreiben darf sich nicht überholen,
+// sonst überschreibt ein spätes Update ein früheres mit veraltetem Stand.
+function serialized() {
+  let chain = Promise.resolve();
+  return (fn) => {
+    const run = chain.then(fn);
+    chain = run.catch(() => {});
+    return run;
+  };
+}
+const stateLock = serialized();
+const roomsLock = serialized();
+const rtcQueue = serialized();
+
+function setState(patch) {
+  return stateLock(async () => {
+    const next = { ...(await getState()), ...patch };
+    await chrome.storage.session.set({ wt: next });
+    return next;
+  });
+}
+
+// Gespeicherte Räume und Spitzname (dauerhaft, chrome.storage.sync -> auf allen eigenen Geräten)
+async function getProfile() {
+  let { nickname, rooms } = await chrome.storage.sync.get(['nickname', 'rooms']);
+  if (!nickname) {
+    nickname = `Gast-${Math.floor(1000 + Math.random() * 9000)}`;
+    await chrome.storage.sync.set({ nickname });
+  }
+  return { nickname, rooms: Array.isArray(rooms) ? rooms : [] };
+}
+
+function updateRooms(fn) {
+  return roomsLock(async () => {
+    const { rooms } = await getProfile();
+    const next = fn(rooms.map((r) => ({ ...r })));
+    await chrome.storage.sync.set({ rooms: next });
+    return next;
+  });
+}
+
+async function upsertRoom(roomId, patch) {
+  await updateRooms((rooms) => {
+    const room = rooms.find((r) => r.id === roomId);
+    if (room) Object.assign(room, patch);
+    else rooms.unshift({ id: roomId, name: `Raum ${roomId.slice(0, 5)}`, created: Date.now(), ...patch });
+    return rooms.slice(0, 30);
+  });
+}
+
+async function getInviteBase() {
+  const { inviteBase } = await chrome.storage.local.get('inviteBase');
+  return inviteBase || DEFAULT_INVITE_BASE;
+}
+
+// Optional: eigener PeerJS-Server statt des öffentlichen (siehe README).
+async function getPeerServer() {
+  const { peerServer } = await chrome.storage.local.get('peerServer');
+  return peerServer || null;
 }
 
 // ---------- WebRTC-Transport ----------
 // Chrome: Service Worker ohne WebRTC -> PeerJS läuft in einem Offscreen-Dokument.
-// Firefox: Hintergrund-Skript ist eine Event Page mit WebRTC -> PeerJS läuft direkt hier
-//          (rtc.js und PeerJS werden über "background.scripts" im Manifest mitgeladen).
+// Firefox: Hintergrund-Skript ist eine Event Page mit WebRTC -> PeerJS läuft direkt hier.
 
 const USE_OFFSCREEN = typeof chrome.offscreen !== 'undefined';
 let localRtc = null;
 
 function getLocalRtc() {
-  // Gleiche Nachrichtenform wie aus dem Offscreen-Dokument, damit handle() beides gleich behandelt.
+  // Gleiche Nachrichtenform wie aus dem Offscreen-Dokument, damit fromRtc() beides gleich behandelt.
   localRtc ??= createRtc({
-    onStatus: (patch) => handle({ from: 'offscreen', kind: 'status', ...patch }, {}),
-    onRemote: (msg) => handle({ from: 'offscreen', kind: 'remote', msg }, {}),
-    onNeedState: (reason) => handle({ from: 'offscreen', kind: 'need-state', reason }, {})
+    onStatus: (patch) => fromRtc({ kind: 'status', patch }),
+    onRemote: (msg) => fromRtc({ kind: 'remote', msg }),
+    onNeedState: (reason) => fromRtc({ kind: 'need-state', reason }),
+    onEvent: (text) => fromRtc({ kind: 'event', text }),
+    onMeta: (name) => fromRtc({ kind: 'meta', name }),
+    onMove: (roomId) => fromRtc({ kind: 'move', roomId })
   });
   return localRtc;
 }
@@ -58,34 +124,30 @@ async function ensureOffscreen() {
   }
 }
 
-async function stopRtc() {
-  if (!USE_OFFSCREEN) {
-    localRtc?.leave();
-    return;
-  }
-  const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
-  if (existing.length) await chrome.offscreen.closeDocument();
-}
-
 async function toRtc(message) {
   if (!USE_OFFSCREEN) {
     const rtc = getLocalRtc();
-    if (message.cmd === 'host') rtc.host(message.server);
-    else if (message.cmd === 'join') rtc.join(message.code, message.server);
+    if (message.cmd === 'join') rtc.join(message.options);
     else if (message.cmd === 'send') rtc.send(message.msg);
+    else if (message.cmd === 'broadcast') rtc.broadcast(message.msg);
+    else if (message.cmd === 'nick') rtc.setNick(message.nick);
+    else if (message.cmd === 'leave') rtc.leave();
+    return;
+  }
+  if (message.cmd === 'leave') {
+    // Offscreen-Dokument schließen beendet alle Verbindungen; vorher "bye" senden lassen.
+    const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+    if (!existing.length) return;
+    await chrome.runtime.sendMessage({ target: 'offscreen', cmd: 'leave' }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 200));
+    await chrome.offscreen.closeDocument().catch(() => {});
     return;
   }
   await ensureOffscreen();
   return chrome.runtime.sendMessage({ target: 'offscreen', ...message }).catch(() => {});
 }
 
-// Optional: eigener PeerJS-Server statt des öffentlichen (siehe README).
-async function getPeerServer() {
-  const { peerServer } = await chrome.storage.local.get('peerServer');
-  return peerServer || null;
-}
-
-// ---------- Tab-Kommunikation ----------
+// ---------- Tabs ----------
 
 function toTab(tabId, message) {
   if (tabId == null) return Promise.resolve();
@@ -101,40 +163,138 @@ async function ensureContentScript(tabId) {
     .catch(() => {});
 }
 
+async function isOnInvitePage(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  return Boolean(tab?.url?.startsWith(await getInviteBase()));
+}
+
 // ---------- Aktionen ----------
 
-async function startSession(tabId) {
-  await leaveSession();
-  await setState({ ...IDLE, role: 'host', tabId, status: 'connecting' });
-  await ensureContentScript(tabId);
-  await toTab(tabId, { kind: 'session', active: true });
-  await toRtc({ cmd: 'host', server: await getPeerServer() });
-  return getState();
-}
-
-async function joinSession(tabId, rawCode) {
-  const code = normalizeCode(rawCode);
-  if (code.length < 4) {
-    return setState({ ...IDLE, role: 'guest', tabId, status: 'error', error: 'Bitte einen gültigen Code eingeben.' });
+async function joinRoom(tabId, roomId, nameHint) {
+  if (!isRoomId(roomId)) {
+    return setState({ ...IDLE, status: 'error', tabId, error: 'Ungültiger Link oder Code.' });
   }
-  await leaveSession();
-  await setState({ ...IDLE, role: 'guest', code, tabId, status: 'connecting' });
+  await leaveRoom();
+
+  const { nickname, rooms } = await getProfile();
+  const saved = rooms.find((r) => r.id === roomId);
+  const roomName = saved?.name || cleanRoomName(nameHint) || `Raum ${roomId.slice(0, 5)}`;
+  await upsertRoom(roomId, { name: roomName, lastJoined: Date.now() });
+
+  await setState({ ...IDLE, roomId, roomName, tabId, status: 'connecting', roomUrl: saved?.lastUrl || null });
   await ensureContentScript(tabId);
   await toTab(tabId, { kind: 'session', active: true });
-  await toRtc({ cmd: 'join', code, server: await getPeerServer() });
+  await toRtc({ cmd: 'join', options: { roomId, nick: nickname, server: await getPeerServer() } });
   return getState();
 }
 
-async function leaveSession() {
+async function createRoom(tabId, name) {
+  const roomId = generateRoomId();
+  await upsertRoom(roomId, { name: cleanRoomName(name) || 'Mein Raum' });
+  return joinRoom(tabId, roomId);
+}
+
+async function leaveRoom() {
   const state = await getState();
-  await stopRtc();
+  await toRtc({ cmd: 'leave' });
   await toTab(state.tabId, { kind: 'session', active: false });
-  await chrome.storage.session.set({ wt: IDLE });
+  await stateLock(() => chrome.storage.session.set({ wt: IDLE }));
   return IDLE;
 }
 
-function normalizeCode(code) {
-  return String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+async function renameRoom(roomId, rawName) {
+  const name = cleanRoomName(rawName);
+  if (!name) return getState();
+  await upsertRoom(roomId, { name });
+  const state = await getState();
+  if (state.roomId === roomId) {
+    await setState({ roomName: name });
+    await toRtc({ cmd: 'broadcast', msg: { type: 'meta', name } });
+  }
+  return getState();
+}
+
+async function removeRoom(roomId) {
+  const state = await getState();
+  if (state.roomId === roomId) await leaveRoom();
+  await updateRooms((rooms) => rooms.filter((r) => r.id !== roomId));
+  return getState();
+}
+
+// Neuer Link: Raum zieht auf eine neue ID um, alle Anwesenden ziehen automatisch mit.
+async function regenerateLink() {
+  const state = await getState();
+  if (!state.roomId) return state;
+  const newId = generateRoomId();
+  await toRtc({ cmd: 'broadcast', msg: { type: 'move', roomId: newId } });
+  await new Promise((r) => setTimeout(r, 300)); // Nachricht rausgehen lassen
+  return moveRoom(newId);
+}
+
+async function moveRoom(newId) {
+  const state = await getState();
+  if (!state.roomId || state.roomId === newId) return state;
+  const oldId = state.roomId;
+  await updateRooms((rooms) => rooms.map((r) => (r.id === oldId ? { ...r, id: newId } : r)));
+  return joinRoom(state.tabId, newId);
+}
+
+async function setNickname(rawName) {
+  const nickname = cleanNick(rawName);
+  if (!nickname) return getState();
+  await chrome.storage.sync.set({ nickname });
+  const state = await getState();
+  if (state.roomId) await toRtc({ cmd: 'nick', nick: nickname });
+  return getState();
+}
+
+async function rememberUrl(state, url) {
+  if (!url || url.startsWith(await getInviteBase())) return;
+  if (state.roomUrl !== url) {
+    await setState({ roomUrl: url });
+    await upsertRoom(state.roomId, { lastUrl: url });
+  }
+}
+
+// ---------- Nachrichten aus der WebRTC-Schicht ----------
+
+// In Eingangsreihenfolge abarbeiten (Status-Updates bauen aufeinander auf).
+function fromRtc(msg) {
+  return rtcQueue(() => handleRtc(msg));
+}
+
+async function handleRtc(msg) {
+  const state = await getState();
+  if (!state.roomId) return;
+  switch (msg.kind) {
+    case 'status':
+      await setState(msg.patch);
+      return;
+    case 'remote': // Videostand von einem Freund -> im Video anwenden
+      if (msg.msg.url) {
+        await rememberUrl(state, msg.msg.url);
+        // Wer über den Einladungslink kam, landet automatisch beim Video des Raums.
+        if (await isOnInvitePage(state.tabId)) {
+          await chrome.tabs.update(state.tabId, { url: msg.msg.url });
+          return;
+        }
+      }
+      await toTab(state.tabId, { kind: 'apply', msg: msg.msg });
+      return;
+    case 'need-state': // Host soll aktuellen Stand schicken (Heartbeat / neuer Gast)
+      await toTab(state.tabId, { kind: 'report-state', reason: msg.reason });
+      return;
+    case 'event':
+      await toTab(state.tabId, { kind: 'toast', text: msg.text });
+      return;
+    case 'meta':
+      await setState({ roomName: msg.name });
+      await upsertRoom(state.roomId, { name: msg.name });
+      return;
+    case 'move':
+      await moveRoom(msg.roomId);
+      return;
+  }
 }
 
 // ---------- Nachrichten ----------
@@ -152,70 +312,68 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 async function handle(msg, sender) {
-  // Vom Offscreen-Dokument
-  if (msg.from === 'offscreen') {
-    const state = await getState();
-    switch (msg.kind) {
-      case 'status': {
-        const { from, kind, ...patch } = msg;
-        if (state.role) await setState(patch);
-        return;
-      }
-      case 'remote': // Zustand von einem Freund -> im Video anwenden
-        if (state.role === 'guest' && msg.msg?.url) await setState({ hostUrl: msg.msg.url });
-        await toTab(state.tabId, { kind: 'apply', msg: msg.msg });
-        return;
-      case 'need-state': // Host soll aktuellen Zustand schicken (Heartbeat / neuer Gast)
-        await toTab(state.tabId, { kind: 'report-state', reason: msg.reason });
-        return;
-    }
-    return;
-  }
+  if (msg.from === 'offscreen') return fromRtc(msg);
 
-  // Vom Content-Script (Erweiterungsseiten wie das Popup haben eine chrome-extension://-URL)
+  // Vom Content-Script (Erweiterungsseiten wie das Popup haben eine Extension-URL)
   const fromExtensionPage = sender.url?.startsWith(chrome.runtime.getURL(''));
   if (sender.tab && !fromExtensionPage) {
     const state = await getState();
-    const isSessionTab = state.role && sender.tab.id === state.tabId;
+    const inRoomHere = Boolean(state.roomId) && sender.tab.id === state.tabId;
     switch (msg.kind) {
       case 'hello':
-        return { active: Boolean(isSessionTab) };
-      case 'ping': // hält die Firefox-Event-Page während einer Session wach
-        return { active: Boolean(isSessionTab) };
+      case 'ping': // ping hält zusätzlich die Firefox-Event-Page wach
+        return { active: inRoomHere };
       case 'local-state':
-        if (isSessionTab && state.status === 'connected') {
+        if (inRoomHere && state.status === 'connected') {
+          await rememberUrl(state, sender.tab.url);
           await toRtc({ cmd: 'send', msg: { ...msg.state, url: sender.tab.url } });
         }
         return;
+      case 'invite-join': // Klick auf "Beitreten" auf der Einladungsseite
+        return joinRoom(sender.tab.id, msg.roomId, msg.name);
+      case 'invite-status':
+        return {
+          inRoom: inRoomHere && state.roomId === msg.roomId,
+          status: state.status,
+          members: state.members.length,
+          roomName: state.roomName
+        };
     }
     return;
   }
 
   // Vom Popup
   switch (msg.kind) {
-    case 'get-state':
-      return getState();
-    case 'start':
-      return startSession(msg.tabId);
-    case 'join':
-      return joinSession(msg.tabId, msg.code);
+    case 'get-state': {
+      const [state, profile, inviteBase] = await Promise.all([getState(), getProfile(), getInviteBase()]);
+      return { ...state, nickname: profile.nickname, rooms: profile.rooms, inviteBase };
+    }
+    case 'create-room':
+      return createRoom(msg.tabId, msg.name);
+    case 'join-room':
+      return joinRoom(msg.tabId, msg.roomId, msg.name);
     case 'leave':
-      return leaveSession();
+      return leaveRoom();
+    case 'rename-room':
+      return renameRoom(msg.roomId, msg.name);
+    case 'remove-room':
+      return removeRoom(msg.roomId);
+    case 'regenerate-link':
+      return regenerateLink();
+    case 'set-nickname':
+      return setNickname(msg.nickname);
   }
 }
 
-// Session beenden, wenn ihr Tab geschlossen wird.
+// Raum verlassen, wenn sein Tab geschlossen wird.
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const state = await getState();
-  if (state.role && state.tabId === tabId) await leaveSession();
+  if (state.roomId && state.tabId === tabId) await leaveRoom();
 });
 
-// Firefox: Wurde die Event Page trotz allem beendet, sind die Verbindungen weg.
-// Dann nicht weiter "verbunden" anzeigen.
+// Firefox: Wurde die Event Page trotz allem beendet, sind die Verbindungen weg -> neu beitreten.
 if (!USE_OFFSCREEN) {
   getState().then((state) => {
-    if (state.role && state.status !== 'error') {
-      setState({ status: 'error', peers: 0, error: 'Verbindung unterbrochen. Bitte neu beitreten.' });
-    }
+    if (state.roomId && state.tabId != null) joinRoom(state.tabId, state.roomId);
   });
 }
