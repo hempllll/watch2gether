@@ -6,6 +6,7 @@
   window.__watchTogetherLoaded = true;
 
   const SCAN_MS = 1000; // wie oft nach dem (neuen) Haupt-Video gesucht wird
+  const PING_MS = 20000; // Sicherheitsnetz: Firefox beendet untätige Hintergrund-Skripte nach 30 s
   const ECHO_MS = 1500; // so lange gelten Events, die zum angewendeten Remote-Zustand passen, als Echo
   const DRIFT_EVENT = 0.4; // Sekunden Abweichung, ab der bei Play/Pause/Seek nachgezogen wird
   const DRIFT_HEARTBEAT = 1.5; // großzügiger beim regelmäßigen Abgleich
@@ -13,6 +14,7 @@
   let active = false;
   let video = null;
   let scanTimer = null;
+  let pingTimer = null;
   let lastApplied = null; // { paused, time, rate, at } – zuletzt von Freunden übernommener Zustand
 
   // ---------- Video finden ----------
@@ -63,11 +65,22 @@
     if (on) {
       scan();
       scanTimer = setInterval(scan, SCAN_MS);
+      pingTimer = setInterval(ping, PING_MS);
     } else {
       clearInterval(scanTimer);
+      clearInterval(pingTimer);
       bind(null);
       hidePlayPrompt();
     }
+  }
+
+  function ping() {
+    // Nur der Top-Frame pingt, das reicht für den ganzen Tab.
+    if (window !== window.top) return;
+    chrome.runtime
+      .sendMessage({ kind: 'ping' })
+      .then((res) => res && !res.active && setActive(false))
+      .catch(() => {});
   }
 
   // ---------- Lokale Änderungen -> Freunde ----------

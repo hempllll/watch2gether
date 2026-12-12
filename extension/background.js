@@ -1,5 +1,6 @@
-// Service Worker: hält den Session-Zustand und leitet Nachrichten weiter
-// zwischen Popup, Content-Script (im Video-Tab) und Offscreen-Dokument (WebRTC).
+// Hintergrund-Skript (Chrome: Service Worker, Firefox: Event Page).
+// Hält den Session-Zustand und leitet Nachrichten weiter zwischen Popup,
+// Content-Script (im Video-Tab) und der WebRTC-Schicht (rtc.js).
 
 const IDLE = {
   role: null, // 'host' | 'guest' | null
@@ -22,7 +23,23 @@ async function setState(patch) {
   return next;
 }
 
-// ---------- Offscreen-Dokument (dort läuft PeerJS / WebRTC) ----------
+// ---------- WebRTC-Transport ----------
+// Chrome: Service Worker ohne WebRTC -> PeerJS läuft in einem Offscreen-Dokument.
+// Firefox: Hintergrund-Skript ist eine Event Page mit WebRTC -> PeerJS läuft direkt hier
+//          (rtc.js und PeerJS werden über "background.scripts" im Manifest mitgeladen).
+
+const USE_OFFSCREEN = typeof chrome.offscreen !== 'undefined';
+let localRtc = null;
+
+function getLocalRtc() {
+  // Gleiche Nachrichtenform wie aus dem Offscreen-Dokument, damit handle() beides gleich behandelt.
+  localRtc ??= createRtc({
+    onStatus: (patch) => handle({ from: 'offscreen', kind: 'status', ...patch }, {}),
+    onRemote: (msg) => handle({ from: 'offscreen', kind: 'remote', msg }, {}),
+    onNeedState: (reason) => handle({ from: 'offscreen', kind: 'need-state', reason }, {})
+  });
+  return localRtc;
+}
 
 let creatingOffscreen = null;
 
@@ -41,12 +58,23 @@ async function ensureOffscreen() {
   }
 }
 
-async function closeOffscreen() {
+async function stopRtc() {
+  if (!USE_OFFSCREEN) {
+    localRtc?.leave();
+    return;
+  }
   const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
   if (existing.length) await chrome.offscreen.closeDocument();
 }
 
-async function toOffscreen(message) {
+async function toRtc(message) {
+  if (!USE_OFFSCREEN) {
+    const rtc = getLocalRtc();
+    if (message.cmd === 'host') rtc.host(message.server);
+    else if (message.cmd === 'join') rtc.join(message.code, message.server);
+    else if (message.cmd === 'send') rtc.send(message.msg);
+    return;
+  }
   await ensureOffscreen();
   return chrome.runtime.sendMessage({ target: 'offscreen', ...message }).catch(() => {});
 }
@@ -65,13 +93,22 @@ function toTab(tabId, message) {
   return chrome.tabs.sendMessage(tabId, message).catch(() => {});
 }
 
+// Tabs, die schon vor der Installation offen waren, haben noch kein Content-Script.
+// content.js schützt sich selbst gegen doppeltes Laden.
+async function ensureContentScript(tabId) {
+  await chrome.scripting
+    .executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] })
+    .catch(() => {});
+}
+
 // ---------- Aktionen ----------
 
 async function startSession(tabId) {
   await leaveSession();
   await setState({ ...IDLE, role: 'host', tabId, status: 'connecting' });
+  await ensureContentScript(tabId);
   await toTab(tabId, { kind: 'session', active: true });
-  await toOffscreen({ cmd: 'host', server: await getPeerServer() });
+  await toRtc({ cmd: 'host', server: await getPeerServer() });
   return getState();
 }
 
@@ -82,14 +119,15 @@ async function joinSession(tabId, rawCode) {
   }
   await leaveSession();
   await setState({ ...IDLE, role: 'guest', code, tabId, status: 'connecting' });
+  await ensureContentScript(tabId);
   await toTab(tabId, { kind: 'session', active: true });
-  await toOffscreen({ cmd: 'join', code, server: await getPeerServer() });
+  await toRtc({ cmd: 'join', code, server: await getPeerServer() });
   return getState();
 }
 
 async function leaveSession() {
   const state = await getState();
-  await closeOffscreen();
+  await stopRtc();
   await toTab(state.tabId, { kind: 'session', active: false });
   await chrome.storage.session.set({ wt: IDLE });
   return IDLE;
@@ -142,9 +180,11 @@ async function handle(msg, sender) {
     switch (msg.kind) {
       case 'hello':
         return { active: Boolean(isSessionTab) };
+      case 'ping': // hält die Firefox-Event-Page während einer Session wach
+        return { active: Boolean(isSessionTab) };
       case 'local-state':
         if (isSessionTab && state.status === 'connected') {
-          await toOffscreen({ cmd: 'send', msg: { ...msg.state, url: sender.tab.url } });
+          await toRtc({ cmd: 'send', msg: { ...msg.state, url: sender.tab.url } });
         }
         return;
     }
@@ -169,3 +209,13 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   const state = await getState();
   if (state.role && state.tabId === tabId) await leaveSession();
 });
+
+// Firefox: Wurde die Event Page trotz allem beendet, sind die Verbindungen weg.
+// Dann nicht weiter "verbunden" anzeigen.
+if (!USE_OFFSCREEN) {
+  getState().then((state) => {
+    if (state.role && state.status !== 'error') {
+      setState({ status: 'error', peers: 0, error: 'Verbindung unterbrochen. Bitte neu beitreten.' });
+    }
+  });
+}
