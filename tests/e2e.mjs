@@ -28,6 +28,7 @@ const PEER_PORT = 9123;
 const WEB_PORT = 9124;
 const ORIGIN = `http://127.0.0.1:${WEB_PORT}`;
 const PAGE_URL = `${ORIGIN}/`;
+const PAGE2_URL = `${ORIGIN}/zwei.html`;
 const INVITE_BASE = `${ORIGIN}/invite/`;
 const PEER_SERVER = { host: '127.0.0.1', port: PEER_PORT, path: '/', secure: false, config: { iceServers: [] } };
 const GECKO_ID = 'watch2gether@hempllll.github.io';
@@ -274,6 +275,17 @@ const stateOf = (b) => msg(b, { kind: 'get-state' });
 const video = (b) => b.page(() => { const v = document.querySelector('video'); return v && { paused: v.paused, time: v.currentTime, ready: v.readyState >= 1 }; });
 const toasts = (b) => b.page(() => [...document.querySelectorAll('[data-wt-toast]')].map((t) => t.textContent));
 const names = (s) => s.members.map((m) => m.name).sort().join(',');
+const barText = (b) => b.page(() => document.querySelector('[data-wt-bar]')?.shadowRoot.querySelector('.wt').textContent.replace(/\s+/g, ' ') || '');
+const clickBar = (b, action) =>
+  b.page((a) => {
+    const button = document.querySelector('[data-wt-bar]')?.shadowRoot.querySelector(`button[data-action="${a}"]`);
+    return button ? (button.click(), true) : false;
+  }, action);
+const keyOf = (url) => { const u = new URL(url); return u.origin + (u.pathname.replace(/\/+$/, '') || '/'); }; // wie videoKey() außerhalb von YouTube
+async function onPage(b, url) {
+  await until(async () => (await b.page(() => location.href)) === url, `${b.label} ist auf ${url}`);
+  await videoReady(b);
+}
 
 async function connected(b, count, timeout) {
   let last;
@@ -325,6 +337,17 @@ async function scenario(anna, ben, cem) {
       assert.match(roomId, /^[A-Z2-9]{20}$/);
       assert.equal(s.roomName, 'Filmabend');
       assert.equal(s.rooms[0].id, roomId, 'Raum ist gespeichert');
+      assert.equal(s.video, null);
+      await until(async () => (await barText(anna)).includes('Noch kein Hauptvideo'), 'Leiste: noch kein Hauptvideo');
+    });
+
+    await step('Anna startet das Video -> wird automatisch Hauptvideo, Leiste zeigt es', async () => {
+      await anna.page(async () => { const v = document.querySelector('video'); await v.play(); v.pause(); });
+      const s = await until(async () => { const s = await stateOf(anna); return s.video ? s : null; }, 'Hauptvideo gesetzt');
+      assert.equal(s.video.key, keyOf(PAGE_URL));
+      assert.equal(s.video.title, 'Erstes Video');
+      await until(async () => (await stateOf(anna)).rooms[0].video?.key === s.video.key, 'Hauptvideo ist im Raum gespeichert');
+      await until(async () => (await barText(anna)).includes('Hauptvideo von Filmabend'), 'Leiste: Hauptvideo');
     });
 
     await step('Ben öffnet den Einladungslink, klickt „Beitreten“ und landet beim Video', async () => {
@@ -334,8 +357,7 @@ async function scenario(anna, ben, cem) {
         const b = document.querySelector('#wt-join');
         return b && b.textContent.includes('Filmabend') && (b.click(), true);
       }), 'Beitreten-Button auf der Einladungsseite');
-      await until(async () => (await ben.page(() => location.href)) === PAGE_URL, 'Ben wird zum Video weitergeleitet');
-      await videoReady(ben);
+      await onPage(ben, PAGE_URL); // automatisch zum Hauptvideo weitergeleitet
       const s = await connected(ben, 2);
       assert.equal(names(s), 'Anna,Ben');
       assert.equal(s.roomName, 'Filmabend');
@@ -378,6 +400,39 @@ async function scenario(anna, ben, cem) {
       for (const b of everyone) await until(async () => names(await stateOf(b)) === 'Anna,Benny,Cem', `${b.label}: Benny`);
     });
 
+    await step('Ben öffnet ein anderes Video -> Leiste „Nicht das Hauptvideo“, kein Sync', async () => {
+      await ben.goto(PAGE2_URL);
+      await videoReady(ben);
+      await until(async () => (await barText(ben)).includes('Nicht das Hauptvideo'), 'Leiste bei Ben');
+      await anna.page(() => document.querySelector('video').play());
+      await until(async () => !(await video(cem)).paused, 'Cem (auf dem Hauptvideo) spielt mit');
+      await sleep(1500);
+      assert.ok((await video(ben)).paused, 'Bens anderes Video wird nicht ferngesteuert');
+      await anna.page(() => document.querySelector('video').pause());
+      await until(async () => (await video(cem)).paused, 'Cem pausiert');
+    });
+
+    await step('Ben klickt „Zum Hauptvideo machen“ -> Anna und Cem bekommen die Anfrage und wechseln', async () => {
+      assert.ok(await clickBar(ben, 'set-video'));
+      for (const b of everyone) {
+        await until(async () => (await stateOf(b)).video?.key === keyOf(PAGE2_URL), `${b.label}: neues Hauptvideo`);
+      }
+      const s = await stateOf(cem);
+      assert.equal(s.video.title, 'Zweites Video');
+      assert.equal(s.video.by, 'Benny');
+      await until(async () => (await stateOf(cem)).rooms.find((r) => r.id === roomId).video?.key === keyOf(PAGE2_URL), 'bei Cem gespeichert');
+      await until(async () => (await barText(anna)).includes('Benny hat „Zweites Video“ als Hauptvideo'), 'Leiste bei Anna');
+      await until(async () => (await toasts(anna)).some((t) => t.startsWith('Benny hat ein neues Hauptvideo gewählt')), 'Hinweis bei Anna');
+      await until(async () => (await barText(ben)).includes('Hauptvideo von Kinoabend'), 'Leiste bei Ben');
+      for (const b of [anna, cem]) {
+        assert.ok(await clickBar(b, 'goto-video'), `${b.label}: Wechseln-Button`);
+        await onPage(b, PAGE2_URL);
+        await until(async () => (await barText(b)).includes('Hauptvideo von Kinoabend'), `${b.label}: Leiste nach dem Wechsel`);
+      }
+      await checkSync(ben, anna);
+      await checkSync(cem, ben);
+    });
+
     const firefoxPeers = everyone.filter((b) => b.withoutExtensionPages);
     if (firefoxPeers.length) {
       await step('Firefox: Raum übersteht die Leerlauf-Grenze des Hintergrund-Skripts', async () => {
@@ -398,6 +453,7 @@ async function scenario(anna, ben, cem) {
       for (const b of [ben, cem]) assert.equal(names(await connected(b, 2, 15000)), 'Benny,Cem');
       const roles = [(await stateOf(ben)).role, (await stateOf(cem)).role].sort();
       assert.deepEqual(roles, ['guest', 'host']);
+      for (const b of [ben, cem]) assert.equal((await stateOf(b)).video.key, keyOf(PAGE2_URL), 'Hauptvideo bleibt');
       await checkSync(ben, cem);
     });
 
@@ -405,6 +461,7 @@ async function scenario(anna, ben, cem) {
       const s = await stateOf(anna);
       assert.equal(s.roomId, null);
       assert.equal(s.rooms.find((r) => r.id === roomId)?.name, 'Kinoabend');
+      assert.equal(s.rooms.find((r) => r.id === roomId)?.video.key, keyOf(PAGE2_URL), 'Hauptvideo gespeichert');
       await msg(anna, { kind: 'join-room', roomId, tabId: 'main' });
       for (const b of everyone) await connected(b, 3, 15000);
       await checkSync(anna, ben);
@@ -420,6 +477,7 @@ async function scenario(anna, ben, cem) {
       const t = Date.now();
       for (const b of survivors) await connected(b, 2, 20000);
       console.log(`[${host.name} eingefroren, nach ${((Date.now() - t) / 1000).toFixed(1)} s neu verbunden] `);
+      for (const b of survivors) assert.equal((await stateOf(b)).video.key, keyOf(PAGE2_URL), 'Hauptvideo bleibt');
       await checkSync(survivors[0], survivors[1]);
     });
 
@@ -439,6 +497,7 @@ async function scenario(anna, ben, cem) {
       const sa = await until(async () => { const s = await stateOf(a); return s.roomId !== roomId && s.status === 'connected' && s.members.length === 2 ? s : null; }, 'a im neuen Raum', 20000);
       const sb = await until(async () => { const s = await stateOf(b); return s.roomId === sa.roomId && s.status === 'connected' && s.members.length === 2 ? s : null; }, 'b zieht mit', 20000);
       assert.equal(sb.roomName, 'Kinoabend');
+      assert.equal(sb.video.key, keyOf(PAGE2_URL), 'Hauptvideo zieht mit um');
       assert.ok(!sb.rooms.some((r) => r.id === roomId), 'alter Raum ersetzt');
       assert.ok(sb.rooms.some((r) => r.id === sa.roomId), 'neuer Raum gespeichert');
       await checkSync(a, b);
@@ -453,17 +512,36 @@ async function scenario(anna, ben, cem) {
       assert.ok(!(await stateOf(a)).rooms.some((r) => r.id === id));
     });
 
+    await step('YouTube-Adressen werden als dasselbe Video erkannt', async () => {
+      const keys = await cem.ext((urls) => urls.map(videoKey), [
+        'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s',
+        'https://youtu.be/dQw4w9WgXcQ?si=abc',
+        'https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1',
+        'https://www.youtube.com/shorts/dQw4w9WgXcQ',
+        'https://www.youtube.com/watch?v=OTHERvideo1'
+      ]);
+      assert.deepEqual(keys.slice(0, 4), Array(4).fill('youtube:dQw4w9WgXcQ'));
+      assert.equal(keys[4], 'youtube:OTHERvideo1');
+    });
+
     await step('Ungültiger Code wird abgelehnt', async () => {
       assert.equal(await cem.ext((t) => parseInvite(t), 'ABCD-1234'), null);
       assert.equal(await cem.ext((t) => parseInvite(t), 'https://example.org/#x=1'), null);
     });
   } finally {
     if (frozen) signal(frozen, 'SIGKILL');
-    await Promise.all(everyone.map((b) => (frozen && b.pids().length === 0 ? null : b.close().catch(() => {}))));
+    // Browser schließen, aber nie daran hängen bleiben (z. B. beim eingefrorenen Host).
+    await Promise.all(everyone.map((b) => Promise.race([b.close().catch(() => {}), sleep(10000)])));
   }
 }
 
 // ---------- Ablauf ----------
+
+// Notbremse: Der Test soll nie endlos hängen.
+setTimeout(() => {
+  console.error('\nFEHLGESCHLAGEN: Test hat länger als 8 Minuten gedauert.');
+  process.exit(1);
+}, 8 * 60 * 1000).unref();
 
 let failed = false;
 try {

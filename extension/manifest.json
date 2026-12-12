@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Watch Together",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Videos gemeinsam schauen: Watch Rooms per Einladungslink, Play/Pause/Position synchron (YouTube und HTML5-Player).",
   "permissions": [
     "storage",
@@ -34,6 +34,7 @@
         "<all_urls>"
       ],
       "js": [
+        "shared.js",
         "content.js"
       ],
       "all_frames": true,

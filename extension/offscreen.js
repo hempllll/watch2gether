@@ -12,7 +12,8 @@ const rtc = createRtc({
   onNeedState: (reason) => toBackground('need-state', { reason }),
   onEvent: (text) => toBackground('event', { text }),
   onMeta: (name) => toBackground('meta', { name }),
-  onMove: (roomId) => toBackground('move', { roomId })
+  onMove: (roomId) => toBackground('move', { roomId }),
+  onVideo: (video) => toBackground('video', { video })
 });
 
 chrome.runtime.onMessage.addListener((msg) => {
@@ -29,6 +30,9 @@ chrome.runtime.onMessage.addListener((msg) => {
       break;
     case 'nick':
       rtc.setNick(msg.nick);
+      break;
+    case 'video':
+      rtc.setVideo(msg.video);
       break;
     case 'leave':
       rtc.leave();

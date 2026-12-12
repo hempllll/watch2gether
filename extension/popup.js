@@ -1,4 +1,4 @@
-/* global inviteLink, parseInvite */
+/* global inviteLink, parseInvite, videoKey */
 
 const $ = (id) => document.getElementById(id);
 
@@ -69,7 +69,7 @@ function renderHome() {
   const list = $('room-list');
   list.replaceChildren(
     ...data.rooms.map((room) => {
-      const site = siteOf(room.lastUrl);
+      const site = room.video?.title || siteOf(room.video?.url);
       const join = el('button', { className: 'small primary', textContent: 'Beitreten' });
       join.addEventListener('click', () => act({ kind: 'join-room', roomId: room.id, tabId: activeTab.id }));
 
@@ -89,7 +89,7 @@ function renderHome() {
             'div',
             { className: 'room-info' },
             el('strong', { textContent: room.name }),
-            site ? el('span', { className: 'hint', textContent: `zuletzt: ${site}` }) : null
+            site ? el('span', { className: 'hint', textContent: `▶ ${site}` }) : null
           ),
           join,
           more
@@ -151,8 +151,15 @@ function renderRoom(otherTab) {
     )
   );
 
-  const roomUrlDiffers = data.roomUrl && !otherTab && activeTab?.url !== data.roomUrl;
-  $('btn-open-video').hidden = !roomUrlDiffers;
+  const video = data.video;
+  $('room-video').hidden = !video;
+  if (video) {
+    $('room-video-title').textContent = video.title || siteOf(video.url) || video.url;
+    $('room-video-by').textContent = video.by ? `gewählt von ${video.by}` : '';
+  }
+  const elsewhere = video && !otherTab && videoKey(activeTab?.url) !== video.key;
+  $('btn-open-video').hidden = !elsewhere;
+  $('hint-no-video').hidden = Boolean(video);
   show('view-room');
 }
 
@@ -210,7 +217,7 @@ $('btn-copy-link').addEventListener('click', () =>
   copy($('btn-copy-link'), linkFor({ id: data.roomId, name: data.roomName }), 'Einladungslink kopieren')
 );
 
-$('btn-open-video').addEventListener('click', () => chrome.tabs.update(data.tabId, { url: data.roomUrl }));
+$('btn-open-video').addEventListener('click', () => chrome.tabs.update(data.tabId, { url: data.video.url }));
 
 $('btn-regenerate').addEventListener('click', () => ($('regenerate-confirm').hidden = false));
 $('btn-regenerate-yes').addEventListener('click', async () => {

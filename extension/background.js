@@ -2,7 +2,7 @@
 // Hält den Zustand des aktuellen Raums, die gespeicherten Räume und den Spitznamen und leitet
 // Nachrichten weiter zwischen Popup, Content-Script (im Video-Tab) und WebRTC-Schicht (rtc.js).
 
-/* global createRtc, generateRoomId, isRoomId, parseInvite, cleanNick, cleanRoomName, DEFAULT_INVITE_BASE */
+/* global createRtc, generateRoomId, isRoomId, cleanNick, cleanRoomName, videoKey, videoUrl, cleanTitle, DEFAULT_INVITE_BASE */
 
 // Chrome-Service-Worker lädt shared.js hier, Firefox über "background.scripts" im Manifest.
 if (typeof importScripts === 'function' && typeof generateRoomId === 'undefined') importScripts('shared.js');
@@ -18,7 +18,7 @@ const IDLE = {
   role: null, // 'host' | 'guest' – nur zur Info, für die Nutzer egal
   members: [], // [{ id, name, self }]
   error: null,
-  roomUrl: null // Seite, die im Raum zuletzt geschaut wurde
+  video: null // Hauptvideo des Raums: { url, key, title, by, at }
 };
 
 async function getState() {
@@ -102,7 +102,8 @@ function getLocalRtc() {
     onNeedState: (reason) => fromRtc({ kind: 'need-state', reason }),
     onEvent: (text) => fromRtc({ kind: 'event', text }),
     onMeta: (name) => fromRtc({ kind: 'meta', name }),
-    onMove: (roomId) => fromRtc({ kind: 'move', roomId })
+    onMove: (roomId) => fromRtc({ kind: 'move', roomId }),
+    onVideo: (video) => fromRtc({ kind: 'video', video })
   });
   return localRtc;
 }
@@ -131,6 +132,7 @@ async function toRtc(message) {
     else if (message.cmd === 'send') rtc.send(message.msg);
     else if (message.cmd === 'broadcast') rtc.broadcast(message.msg);
     else if (message.cmd === 'nick') rtc.setNick(message.nick);
+    else if (message.cmd === 'video') rtc.setVideo(message.video);
     else if (message.cmd === 'leave') rtc.leave();
     return;
   }
@@ -159,13 +161,27 @@ function toTab(tabId, message) {
 // content.js schützt sich selbst gegen doppeltes Laden.
 async function ensureContentScript(tabId) {
   await chrome.scripting
-    .executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] })
+    .executeScript({ target: { tabId, allFrames: true }, files: ['shared.js', 'content.js'] })
     .catch(() => {});
 }
 
 async function isOnInvitePage(tabId) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   return Boolean(tab?.url?.startsWith(await getInviteBase()));
+}
+
+// Ist der Tab gerade auf dem Hauptvideo des Raums?
+async function isOnMainVideo(state, tabUrl) {
+  if (!state.video) return false;
+  const url = tabUrl ?? (await chrome.tabs.get(state.tabId).catch(() => null))?.url;
+  return videoKey(url) === state.video.key;
+}
+
+// Wer über den Einladungslink kam, landet automatisch beim Hauptvideo.
+async function leaveInvitePage(state) {
+  if (state.video && state.status === 'connected' && (await isOnInvitePage(state.tabId))) {
+    await chrome.tabs.update(state.tabId, { url: state.video.url });
+  }
 }
 
 // ---------- Aktionen ----------
@@ -181,10 +197,11 @@ async function joinRoom(tabId, roomId, nameHint) {
   const roomName = saved?.name || cleanRoomName(nameHint) || `Raum ${roomId.slice(0, 5)}`;
   await upsertRoom(roomId, { name: roomName, lastJoined: Date.now() });
 
-  await setState({ ...IDLE, roomId, roomName, tabId, status: 'connecting', roomUrl: saved?.lastUrl || null });
+  const video = saved?.video || null;
+  await setState({ ...IDLE, roomId, roomName, tabId, status: 'connecting', video });
   await ensureContentScript(tabId);
   await toTab(tabId, { kind: 'session', active: true });
-  await toRtc({ cmd: 'join', options: { roomId, nick: nickname, server: await getPeerServer() } });
+  await toRtc({ cmd: 'join', options: { roomId, nick: nickname, server: await getPeerServer(), video } });
   return getState();
 }
 
@@ -248,12 +265,15 @@ async function setNickname(rawName) {
   return getState();
 }
 
-async function rememberUrl(state, url) {
-  if (!url || url.startsWith(await getInviteBase())) return;
-  if (state.roomUrl !== url) {
-    await setState({ roomUrl: url });
-    await upsertRoom(state.roomId, { lastUrl: url });
-  }
+// Aktuelles Video im Raum-Tab zum Hauptvideo machen.
+async function chooseVideo(tab, nickname) {
+  const key = videoKey(tab.url);
+  if (!key) return getState();
+  const video = { url: videoUrl(tab.url), key, title: cleanTitle(tab.title), by: nickname, at: Date.now() };
+  const state = await setState({ video });
+  await upsertRoom(state.roomId, { video });
+  await toRtc({ cmd: 'video', video });
+  return state;
 }
 
 // ---------- Nachrichten aus der WebRTC-Schicht ----------
@@ -268,18 +288,14 @@ async function handleRtc(msg) {
   if (!state.roomId) return;
   switch (msg.kind) {
     case 'status':
-      await setState(msg.patch);
+      await leaveInvitePage(await setState(msg.patch));
       return;
-    case 'remote': // Videostand von einem Freund -> im Video anwenden
-      if (msg.msg.url) {
-        await rememberUrl(state, msg.msg.url);
-        // Wer über den Einladungslink kam, landet automatisch beim Video des Raums.
-        if (await isOnInvitePage(state.tabId)) {
-          await chrome.tabs.update(state.tabId, { url: msg.msg.url });
-          return;
-        }
-      }
-      await toTab(state.tabId, { kind: 'apply', msg: msg.msg });
+    case 'remote': // Videostand von einem Freund -> nur auf dem Hauptvideo anwenden
+      if (await isOnMainVideo(state)) await toTab(state.tabId, { kind: 'apply', msg: msg.msg });
+      return;
+    case 'video': // jemand hat ein neues Hauptvideo festgelegt
+      await upsertRoom(state.roomId, { video: msg.video });
+      await leaveInvitePage(await setState({ video: msg.video }));
       return;
     case 'need-state': // Host soll aktuellen Stand schicken (Heartbeat / neuer Gast)
       await toTab(state.tabId, { kind: 'report-state', reason: msg.reason });
@@ -322,12 +338,23 @@ async function handle(msg, sender) {
     switch (msg.kind) {
       case 'hello':
       case 'ping': // ping hält zusätzlich die Firefox-Event-Page wach
-        return { active: inRoomHere };
-      case 'local-state':
-        if (inRoomHere && state.status === 'connected') {
-          await rememberUrl(state, sender.tab.url);
-          await toRtc({ cmd: 'send', msg: { ...msg.state, url: sender.tab.url } });
+        return { active: inRoomHere, room: inRoomHere ? roomForTab(state, (await getProfile()).nickname) : null };
+      case 'local-state': {
+        if (!inRoomHere || state.status !== 'connected') return;
+        // Noch kein Hauptvideo im Raum -> das erste gestartete Video wird es automatisch.
+        if (!state.video && msg.state.reason === 'event' && videoKey(sender.tab.url)) {
+          await chooseVideo(sender.tab, (await getProfile()).nickname);
+          state.video = (await getState()).video;
         }
+        // Synchronisiert wird nur das Hauptvideo.
+        if (await isOnMainVideo(state, sender.tab.url)) await toRtc({ cmd: 'send', msg: msg.state });
+        return;
+      }
+      case 'set-video': // Button "Zum Hauptvideo machen" auf der Seite
+        if (inRoomHere) await chooseVideo(sender.tab, (await getProfile()).nickname);
+        return;
+      case 'goto-video': // Button "Wechseln" / "Zurück zum Hauptvideo"
+        if (inRoomHere && state.video) await chrome.tabs.update(sender.tab.id, { url: state.video.url });
         return;
       case 'invite-join': // Klick auf "Beitreten" auf der Einladungsseite
         return joinRoom(sender.tab.id, msg.roomId, msg.name);
@@ -336,7 +363,8 @@ async function handle(msg, sender) {
           inRoom: inRoomHere && state.roomId === msg.roomId,
           status: state.status,
           members: state.members.length,
-          roomName: state.roomName
+          roomName: state.roomName,
+          hasVideo: Boolean(state.video)
         };
     }
     return;
@@ -364,6 +392,26 @@ async function handle(msg, sender) {
       return setNickname(msg.nickname);
   }
 }
+
+// ---------- Leiste auf der Seite live aktualisieren ----------
+
+function roomForTab(state, nickname) {
+  return {
+    roomName: state.roomName,
+    status: state.status,
+    members: state.members.map((m) => m.name),
+    video: state.video,
+    nickname
+  };
+}
+
+chrome.storage.onChanged.addListener(async (changes, area) => {
+  if (area !== 'session' || !changes.wt) return;
+  const state = changes.wt.newValue;
+  if (!state?.roomId || state.tabId == null) return;
+  const { nickname } = await getProfile();
+  await toTab(state.tabId, { kind: 'room', room: roomForTab(state, nickname) });
+});
 
 // Raum verlassen, wenn sein Tab geschlossen wird.
 chrome.tabs.onRemoved.addListener(async (tabId) => {
