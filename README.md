@@ -5,6 +5,7 @@ Browser-Extension für **Chrome und Firefox**, mit der man Videos gemeinsam mit 
 - Optimiert für **YouTube**, funktioniert aber auf jeder Seite mit einem HTML5-`<video>`-Player (auch in iframes).
 - **Kein eigener Server nötig:** Die Browser verbinden sich direkt per WebRTC (Peer-to-Peer). Zum gegenseitigen Finden wird der kostenlose öffentliche [PeerJS](https://peerjs.com)-Server genutzt, die Einladungsseite liegt auf GitHub Pages.
 - **Browserübergreifend:** Chrome- und Firefox-Nutzer können im selben Raum sein.
+- **Hauptvideo pro Raum:** Jeder Raum hat ein Hauptvideo. Synchronisiert wird nur, wer gerade darauf ist. Eine Leiste direkt auf der Seite zeigt, ob man auf dem Hauptvideo ist. Mit einem Klick kann man das aktuelle Video zum Hauptvideo machen oder zum Hauptvideo zurückwechseln.
 - **Spitznamen:** Man sieht, wer im Raum ist, und im Video erscheinen kurze Hinweise wie „Lisa hat pausiert“.
 - Jeder braucht das Video selbst (z. B. dasselbe YouTube-Video oder denselben Streaming-Account). Übertragen werden nur Steuerbefehle, kein Bild und kein Ton.
 
@@ -50,11 +51,21 @@ Alternativ kann man den Ordner `extension/` als ZIP manuell auf addons.mozilla.o
 2. **Raum erstellen:** Video öffnen, auf das Extension-Icon klicken, einen Namen eingeben (z. B. „Filmabend“) und **„Erstellen“** klicken.
 3. **Freunde einladen:** **„Einladungslink kopieren“** klicken und den Link verschicken. Wer ihn öffnet, sieht einen Button **„Raum beitreten“** und landet danach automatisch beim Video, das im Raum läuft. Ohne installierte Extension zeigt die Seite die Installationsanleitung.
 4. **Gemeinsam schauen:** Jeder kann pausieren, abspielen oder spulen, und alle anderen folgen.
-5. **Später wieder rein:** Unter **„Meine Räume“** im Popup auf **„Beitreten“** klicken. Gespeicherte Räume werden über `chrome.storage.sync` mit den eigenen Geräten synchronisiert.
+5. **Video wechseln:** Im Raum-Tab ein anderes Video öffnen. Die Leiste unter dem Player meldet „Nicht das Hauptvideo – Sync pausiert“. Ein Klick auf **„Dieses zum Hauptvideo machen“**, und alle anderen bekommen den Hinweis „Lisa hat ein neues Hauptvideo gewählt“ mit dem Button **„Wechseln“**.
+6. **Später wieder rein:** Unter **„Meine Räume“** im Popup auf **„Beitreten“** klicken. Gespeicherte Räume werden über `chrome.storage.sync` mit den eigenen Geräten synchronisiert.
 
 Statt des Links kann man auch den Code (z. B. `K7QF2-M9XAB-CDEFG-HJKLM`) ins Feld „Einladungslink oder Code“ eintippen.
 
-Weitere Funktionen im Raum: **umbenennen** (✎, gilt für alle), **„Video des Raums öffnen“** und **„Neuen Link erzeugen“**. Letzteres zieht den Raum auf eine neue ID um, alle Anwesenden ziehen automatisch mit, und alte Links funktionieren nicht mehr. Das ist praktisch, wenn ein Link in falsche Hände geraten ist.
+Weitere Funktionen im Raum: **umbenennen** (✎, gilt für alle), **„Zum Hauptvideo wechseln“** und **„Neuen Link erzeugen“**. Letzteres zieht den Raum auf eine neue ID um, alle Anwesenden ziehen automatisch mit, und alte Links funktionieren nicht mehr. Das ist praktisch, wenn ein Link in falsche Hände geraten ist.
+
+### Das Hauptvideo
+
+- Ein neuer Raum hat noch kein Hauptvideo. **Das erste Video, das jemand im Raum startet, wird es automatisch.**
+- Danach ändert es sich nur per Klick auf „Zum Hauptvideo machen“. Wer im Raum-Tab herumstöbert, stört also niemanden.
+- Synchronisiert werden nur alle, die gerade auf dem Hauptvideo sind. Ein anderes Video wird nie ferngesteuert.
+- Der Raum merkt sich sein Hauptvideo, auch über Host-Wechsel hinweg. Beim Beitreten über den Link landet man direkt dort, über „Meine Räume“ hilft die Leiste mit „Zurück zum Hauptvideo“.
+- **Gleiches Video erkennen:** Bei YouTube zählt die Video-ID, deshalb sind `youtube.com/watch?v=…&t=30`, `youtu.be/…` und `/shorts/…` dasselbe Video. Auf anderen Seiten zählt die Adresse ohne `?…` und `#…`.
+- **Die Leiste** steht auf YouTube unter dem Player, auf anderen Seiten schwebt sie unten links. Im Vollbild erscheinen die Hinweise oben im Bild.
 
 Der Raum gilt für den Tab, in dem man beigetreten ist. Wird der Tab geschlossen, verlässt man den Raum. Ein gespeicherter Raum ist dabei kein Geheimnis: **Wer den Link oder Code kennt, kann jederzeit beitreten.**
 
@@ -72,11 +83,11 @@ Der Raum gilt für den Tab, in dem man beigetreten ist. Wird der Tab geschlossen
 
 | Datei | Aufgabe |
 |---|---|
-| `extension/content.js` | Findet das Haupt-Video der Seite, meldet lokale Play/Pause/Seek-Events, wendet Remote-Zustand an und zeigt Hinweise („Lisa hat pausiert“). Echos werden erkannt, damit es keine Endlosschleifen gibt. |
+| `extension/content.js` | Findet das Video der Seite, meldet lokale Play/Pause/Seek-Events, wendet Remote-Zustand an und zeigt die Raum-Leiste sowie Hinweise („Lisa hat pausiert“). Echos werden erkannt, damit es keine Endlosschleifen gibt. |
 | `extension/invite.js` | Blendet auf der Einladungsseite den „Beitreten“-Button ein. |
 | `extension/background.js` | Zustand des aktuellen Raums (`chrome.storage.session`), gespeicherte Räume und Spitzname (`chrome.storage.sync`). Leitet Nachrichten zwischen Popup, Tab und WebRTC-Schicht weiter. |
 | `extension/rtc.js` | Watch-Room-Logik: Host-Wahl, Host-Wechsel, Mitgliederliste, Lebenszeichen, Weiterleitung (siehe unten). |
-| `extension/shared.js` | Raum-IDs, Einladungslinks, Codes. Wird von Popup, Hintergrund und Einladungsseite genutzt. |
+| `extension/shared.js` | Raum-IDs, Einladungslinks, Codes, Video-Erkennung (`videoKey`). Wird überall genutzt. |
 | `extension/offscreen.*` | Nur Chrome: Offscreen-Dokument, in dem `rtc.js` läuft. |
 | `extension/popup.*` | Oberfläche: Räume, Spitzname, Einladen. |
 | `extension/vendor/peerjs.min.js` | PeerJS 1.5.5. Wird lokal mitgeliefert, weil Manifest V3 keinen nachgeladenen Code erlaubt. |
@@ -120,7 +131,7 @@ npm run zip            # extension/ als ZIP packen (Chrome Web Store / addons.mo
 npm run icons          # Icons neu erzeugen (benötigt Python + Pillow)
 ```
 
-Der Test startet drei echte Browser (Chrome, Firefox, Chrome) mit geladener Extension, einen lokalen PeerJS-Server und die Einladungsseite. Er spielt einen kompletten Watch Room durch: Raum erstellen, Beitreten per Einladungslink (inkl. automatischer Weiterleitung zum Video) und per Code, Play/Pause/Seek in alle Richtungen, Hinweise im Video, Umbenennen, Spitznamen, Leerlauf-Grenze in Firefox, Host verlässt den Raum, Wiederbeitreten, **Absturz des Hosts** (Prozess wird eingefroren), Beitreten während der abgestürzte Host noch blockiert, neuen Link erzeugen und Raum entfernen.
+Der Test startet drei echte Browser (Chrome, Firefox, Chrome) mit geladener Extension, einen lokalen PeerJS-Server und die Einladungsseite. Er spielt einen kompletten Watch Room durch: Raum erstellen, erstes Video wird automatisch Hauptvideo, Beitreten per Einladungslink (inkl. automatischer Weiterleitung zum Hauptvideo) und per Code, anderes Video öffnen (kein Sync, Leiste meldet es), „Zum Hauptvideo machen“ mit „Wechseln“ bei den anderen, Play/Pause/Seek in alle Richtungen, Hinweise im Video, Umbenennen, Spitznamen, Leerlauf-Grenze in Firefox, Host verlässt den Raum, Wiederbeitreten, **Absturz des Hosts** (Prozess wird eingefroren), Beitreten während der abgestürzte Host noch blockiert, neuen Link erzeugen und Raum entfernen.
 
 Voraussetzungen:
 

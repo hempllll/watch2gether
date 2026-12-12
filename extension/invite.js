@@ -50,10 +50,11 @@
 
     let text;
     if (status.status !== 'connected') text = 'Verbinde mit dem Raum …';
+    else if (status.hasVideo) text = 'Verbunden! Gleich öffnet sich das Hauptvideo des Raums …';
     else if (status.members <= 1) {
       text =
-        'Du bist gerade allein im Raum. Öffne in diesem Tab ein Video – wer später beitritt, landet automatisch dort.';
-    } else text = 'Verbunden! Gleich öffnet sich das Video, das im Raum läuft …';
+        'Du bist gerade allein im Raum. Öffne in diesem Tab ein Video – es wird das Hauptvideo, und wer später beitritt, landet automatisch dort.';
+    } else text = 'Verbunden! Sobald jemand im Raum ein Video startet, geht es hier automatisch weiter.';
 
     slot.replaceChildren(el('p', { id: 'wt-status', className: 'wt-ok' }, text));
     pollTimer = setTimeout(render, 1000);

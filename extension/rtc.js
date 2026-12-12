@@ -19,7 +19,7 @@
 /* global Peer */
 
 // eslint-disable-next-line no-unused-vars
-function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove }) {
+function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, onVideo }) {
   const PREFIX = 'watchroom-';
   const MAX_SLOT = 64;
   const CONNECT_TIMEOUT_MS = 4000; // so lange warten wir auf einen Host, der vielleicht abgestürzt ist
@@ -68,8 +68,19 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove })
       time: data.time,
       rate: Number.isFinite(data.rate) && data.rate > 0 && data.rate <= 16 ? data.rate : 1,
       reason: ['event', 'heartbeat', 'sync'].includes(data.reason) ? data.reason : 'event',
-      url: typeof data.url === 'string' && /^https?:\/\//.test(data.url) ? data.url.slice(0, 2000) : null,
       by: cleanName(by)
+    };
+  }
+
+  // Hauptvideo des Raums: { url, key, title, by, at }
+  function sanitizeVideo(v) {
+    if (!v || typeof v.url !== 'string' || !/^https?:\/\//.test(v.url) || typeof v.key !== 'string') return null;
+    return {
+      url: v.url.slice(0, 2000),
+      key: v.key.slice(0, 300),
+      title: String(v.title || '').slice(0, 120),
+      by: cleanName(v.by),
+      at: Number.isFinite(v.at) ? v.at : 0
     };
   }
 
@@ -153,7 +164,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove })
       const target = address(n);
       const conn = outPeer.connect(target, {
         reliable: true,
-        metadata: { memberId: ctx.memberId, name: ctx.nick }
+        metadata: { memberId: ctx.memberId, name: ctx.nick, video: ctx.video }
       });
       const done = (r) => {
         clearTimeout(t);
@@ -266,6 +277,14 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove })
       case 'meta':
         if (cleanRoomName(data.name)) onMeta(cleanRoomName(data.name));
         break;
+      case 'video': {
+        const video = sanitizeVideo(data.video);
+        if (video && video.key !== ctx.video?.key) {
+          ctx.video = video;
+          onVideo(video);
+        }
+        break;
+      }
       case 'move':
         if (isRoomId(data.roomId)) onMove(data.roomId);
         break;
@@ -311,6 +330,11 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove })
         members.set(memberId, { conn, name, lastSeen: Date.now() });
         broadcastMembers();
         if (!existing) broadcastEvent(`${name} ist beigetreten`, memberId);
+        // Hauptvideo: Kennt der Host noch keins, übernimmt er das des Gastes (z. B. nach einem
+        // Host-Wechsel oder wenn der Raum leer war). Sonst bekommt der Gast das des Raums.
+        const guestVideo = sanitizeVideo(conn.metadata?.video);
+        if (!ctx.video && guestVideo) setVideo(guestVideo, memberId);
+        else if (ctx.video) safeSend(conn, { type: 'video', video: ctx.video });
         onNeedState('sync'); // neuer Gast bekommt sofort den aktuellen Stand
       });
       conn.on('data', (data) => {
@@ -349,6 +373,11 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove })
           onRemote(clean);
         }
         break;
+      case 'video': {
+        const video = sanitizeVideo(data.video);
+        if (video) setVideo({ ...video, by: m.name }, memberId);
+        break;
+      }
       case 'meta': {
         const name = cleanRoomName(data.name);
         if (name) {
@@ -453,10 +482,10 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove })
 
   // ---------- Öffentliche Schnittstelle ----------
 
-  function join({ roomId, nick, server }) {
+  function join({ roomId, nick, server, video }) {
     leave();
     const mySession = session;
-    ctx = { roomId, nick: cleanName(nick), server, memberId: randomId(16) };
+    ctx = { roomId, nick: cleanName(nick), server, memberId: randomId(16), video: sanitizeVideo(video) };
 
     every(PING_MS, () => {
       if (role === 'host') {
@@ -525,5 +554,21 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove })
     else if (role === 'guest') safeSend(hostConn, { type: 'hello', name: ctx.nick });
   }
 
-  return { join, leave, send, broadcast, setNick };
+  // Neues Hauptvideo festlegen. Host: an alle verteilen. Gast: an den Host, der verteilt.
+  // fromMemberId: Host leitet die Wahl eines Gastes weiter (nicht an ihn zurück).
+  function setVideo(video, fromMemberId) {
+    if (!ctx) return;
+    const clean = sanitizeVideo(video);
+    if (!clean) return;
+    const changed = clean.key !== ctx.video?.key;
+    ctx.video = clean;
+    if (role === 'host') {
+      relay({ type: 'video', video: clean }, fromMemberId);
+      if (fromMemberId && changed) onVideo(clean);
+    } else if (role === 'guest' && !fromMemberId) {
+      safeSend(hostConn, { type: 'video', video: clean });
+    }
+  }
+
+  return { join, leave, send, broadcast, setNick, setVideo: (video) => setVideo(video) };
 }
