@@ -1,4 +1,4 @@
-// Nur Chrome: Offscreen-Dokument, das die WebRTC-Verbindungen hält (siehe rtc.js).
+// Chrome uses this offscreen document to keep WebRTC connections open (see rtc.js).
 
 /* global createRtc */
 

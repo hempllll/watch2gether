@@ -1,24 +1,24 @@
-// Hintergrund-Skript (Chrome: Service Worker, Firefox: Event Page).
-// Hält den Zustand des aktuellen Raums, die gespeicherten Räume und den Spitznamen und leitet
-// Nachrichten weiter zwischen Popup, Content-Script (im Video-Tab) und WebRTC-Schicht (rtc.js).
+// Background script (a service worker in Chrome and an event page in Firefox).
+// Tracks the current room, saved rooms, and nickname. Routes messages between
+// the popup, the content script in the video tab, and the WebRTC layer (rtc.js).
 
 /* global createRtc, generateRoomId, isRoomId, cleanNick, cleanRoomName, videoKey, videoUrl, cleanTitle, DEFAULT_INVITE_BASE */
 
-// Chrome-Service-Worker lädt shared.js hier, Firefox über "background.scripts" im Manifest.
+// The Chrome service worker imports shared.js here. Firefox loads it via background.scripts.
 if (typeof importScripts === 'function' && typeof generateRoomId === 'undefined') importScripts('shared.js');
 
-// ---------- Zustand ----------
+// ---------- State ----------
 
-// Aktueller Raum (flüchtig, chrome.storage.session)
+// The current room lives in chrome.storage.session until the browser closes.
 const IDLE = {
   roomId: null,
   roomName: null,
-  tabId: null, // Tab, in dem man im Raum ist
+  tabId: null, // Tab associated with the room
   status: 'idle', // 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'
-  role: null, // 'host' | 'guest' – nur zur Info, für die Nutzer egal
+  role: null, // 'host' | 'guest' (for diagnostics only)
   members: [], // [{ id, name, self }]
   error: null,
-  video: null // Hauptvideo des Raums: { url, key, title, by, at }
+  video: null // Main video { url, key, title, by, at }
 };
 
 async function getState() {
@@ -26,8 +26,7 @@ async function getState() {
   return { ...IDLE, ...wt };
 }
 
-// Nacheinander ausführen: Lesen-Ändern-Schreiben darf sich nicht überholen,
-// sonst überschreibt ein spätes Update ein früheres mit veraltetem Stand.
+// Serialize read-modify-write operations so a stale write cannot overwrite a newer update.
 function serialized() {
   let chain = Promise.resolve();
   return (fn) => {
@@ -48,11 +47,11 @@ function setState(patch) {
   });
 }
 
-// Gespeicherte Räume und Spitzname (dauerhaft, chrome.storage.sync -> auf allen eigenen Geräten)
+// Sync saved rooms and the nickname across the user's devices.
 async function getProfile() {
   let { nickname, rooms } = await chrome.storage.sync.get(['nickname', 'rooms']);
   if (!nickname) {
-    nickname = `Gast-${Math.floor(1000 + Math.random() * 9000)}`;
+    nickname = `Guest-${Math.floor(1000 + Math.random() * 9000)}`;
     await chrome.storage.sync.set({ nickname });
   }
   return { nickname, rooms: Array.isArray(rooms) ? rooms : [] };
@@ -71,7 +70,7 @@ async function upsertRoom(roomId, patch) {
   await updateRooms((rooms) => {
     const room = rooms.find((r) => r.id === roomId);
     if (room) Object.assign(room, patch);
-    else rooms.unshift({ id: roomId, name: `Raum ${roomId.slice(0, 5)}`, created: Date.now(), ...patch });
+    else rooms.unshift({ id: roomId, name: `Room ${roomId.slice(0, 5)}`, created: Date.now(), ...patch });
     return rooms.slice(0, 30);
   });
 }
@@ -81,21 +80,21 @@ async function getInviteBase() {
   return inviteBase || DEFAULT_INVITE_BASE;
 }
 
-// Optional: eigener PeerJS-Server statt des öffentlichen (siehe README).
+// Users can configure their own PeerJS server (see the README).
 async function getPeerServer() {
   const { peerServer } = await chrome.storage.local.get('peerServer');
   return peerServer || null;
 }
 
-// ---------- WebRTC-Transport ----------
-// Chrome: Service Worker ohne WebRTC -> PeerJS läuft in einem Offscreen-Dokument.
-// Firefox: Hintergrund-Skript ist eine Event Page mit WebRTC -> PeerJS läuft direkt hier.
+// ---------- WebRTC transport ----------
+// Chrome service workers lack WebRTC, so PeerJS runs in an offscreen document.
+// Firefox event pages support WebRTC and run PeerJS directly.
 
 const USE_OFFSCREEN = typeof chrome.offscreen !== 'undefined';
 let localRtc = null;
 
 function getLocalRtc() {
-  // Gleiche Nachrichtenform wie aus dem Offscreen-Dokument, damit fromRtc() beides gleich behandelt.
+  // Match the offscreen message format so fromRtc() handles both browsers the same way.
   localRtc ??= createRtc({
     onStatus: (patch) => fromRtc({ kind: 'status', patch }),
     onRemote: (msg) => fromRtc({ kind: 'remote', msg }),
@@ -116,7 +115,7 @@ async function ensureOffscreen() {
   creatingOffscreen ??= chrome.offscreen.createDocument({
     url: 'offscreen.html',
     reasons: ['WEB_RTC'],
-    justification: 'Peer-to-Peer-Verbindung zu Freunden, um Play/Pause/Position zu synchronisieren.'
+    justification: 'Keep a peer-to-peer connection open to sync video playback with friends.'
   });
   try {
     await creatingOffscreen;
@@ -137,7 +136,7 @@ async function toRtc(message) {
     return;
   }
   if (message.cmd === 'leave') {
-    // Offscreen-Dokument schließen beendet alle Verbindungen; vorher "bye" senden lassen.
+    // Give "bye" time to reach peers before closing the document and all its connections.
     const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
     if (!existing.length) return;
     await chrome.runtime.sendMessage({ target: 'offscreen', cmd: 'leave' }).catch(() => {});
@@ -153,12 +152,12 @@ async function toRtc(message) {
 
 function toTab(tabId, message) {
   if (tabId == null) return Promise.resolve();
-  // Ohne frameId geht die Nachricht an alle Frames (Player können in iframes stecken).
+  // Omit frameId to reach every frame, including players embedded in iframes.
   return chrome.tabs.sendMessage(tabId, message).catch(() => {});
 }
 
-// Tabs, die schon vor der Installation offen waren, haben noch kein Content-Script.
-// content.js schützt sich selbst gegen doppeltes Laden.
+// Tabs open before installation need the content script injected manually.
+// content.js guards against loading twice.
 async function ensureContentScript(tabId) {
   await chrome.scripting
     .executeScript({ target: { tabId, allFrames: true }, files: ['shared.js', 'content.js'] })
@@ -170,31 +169,31 @@ async function isOnInvitePage(tabId) {
   return Boolean(tab?.url?.startsWith(await getInviteBase()));
 }
 
-// Ist der Tab gerade auf dem Hauptvideo des Raums?
+// Is the tab showing the room's main video?
 async function isOnMainVideo(state, tabUrl) {
   if (!state.video) return false;
   const url = tabUrl ?? (await chrome.tabs.get(state.tabId).catch(() => null))?.url;
   return videoKey(url) === state.video.key;
 }
 
-// Wer über den Einladungslink kam, landet automatisch beim Hauptvideo.
+// Redirect people who joined via an invite link to the main video.
 async function leaveInvitePage(state) {
   if (state.video && state.status === 'connected' && (await isOnInvitePage(state.tabId))) {
     await chrome.tabs.update(state.tabId, { url: state.video.url });
   }
 }
 
-// ---------- Aktionen ----------
+// ---------- Actions ----------
 
 async function joinRoom(tabId, roomId, nameHint) {
   if (!isRoomId(roomId)) {
-    return setState({ ...IDLE, status: 'error', tabId, error: 'Ungültiger Link oder Code.' });
+    return setState({ ...IDLE, status: 'error', tabId, error: 'Invalid invite link or code.' });
   }
   await leaveRoom();
 
   const { nickname, rooms } = await getProfile();
   const saved = rooms.find((r) => r.id === roomId);
-  const roomName = saved?.name || cleanRoomName(nameHint) || `Raum ${roomId.slice(0, 5)}`;
+  const roomName = saved?.name || cleanRoomName(nameHint) || `Room ${roomId.slice(0, 5)}`;
   await upsertRoom(roomId, { name: roomName, lastJoined: Date.now() });
 
   const video = saved?.video || null;
@@ -207,7 +206,7 @@ async function joinRoom(tabId, roomId, nameHint) {
 
 async function createRoom(tabId, name) {
   const roomId = generateRoomId();
-  await upsertRoom(roomId, { name: cleanRoomName(name) || 'Mein Raum' });
+  await upsertRoom(roomId, { name: cleanRoomName(name) || 'My Room' });
   return joinRoom(tabId, roomId);
 }
 
@@ -238,13 +237,13 @@ async function removeRoom(roomId) {
   return getState();
 }
 
-// Neuer Link: Raum zieht auf eine neue ID um, alle Anwesenden ziehen automatisch mit.
+// Creating a new link moves the room and everyone in it to a new ID.
 async function regenerateLink() {
   const state = await getState();
   if (!state.roomId) return state;
   const newId = generateRoomId();
   await toRtc({ cmd: 'broadcast', msg: { type: 'move', roomId: newId } });
-  await new Promise((r) => setTimeout(r, 300)); // Nachricht rausgehen lassen
+  await new Promise((r) => setTimeout(r, 300)); // Let the move message reach the other members.
   return moveRoom(newId);
 }
 
@@ -265,7 +264,7 @@ async function setNickname(rawName) {
   return getState();
 }
 
-// Aktuelles Video im Raum-Tab zum Hauptvideo machen.
+// Set the video in the room tab as the main video.
 async function chooseVideo(tab, nickname) {
   const key = videoKey(tab.url);
   if (!key) return getState();
@@ -276,9 +275,9 @@ async function chooseVideo(tab, nickname) {
   return state;
 }
 
-// ---------- Nachrichten aus der WebRTC-Schicht ----------
+// ---------- Messages from the WebRTC layer ----------
 
-// In Eingangsreihenfolge abarbeiten (Status-Updates bauen aufeinander auf).
+// Process status updates in order because each one builds on the previous state.
 function fromRtc(msg) {
   return rtcQueue(() => handleRtc(msg));
 }
@@ -290,14 +289,14 @@ async function handleRtc(msg) {
     case 'status':
       await leaveInvitePage(await setState(msg.patch));
       return;
-    case 'remote': // Videostand von einem Freund -> nur auf dem Hauptvideo anwenden
+    case 'remote': // Only apply remote playback changes to the main video.
       if (await isOnMainVideo(state)) await toTab(state.tabId, { kind: 'apply', msg: msg.msg });
       return;
-    case 'video': // jemand hat ein neues Hauptvideo festgelegt
+    case 'video': // Someone chose a new main video.
       await upsertRoom(state.roomId, { video: msg.video });
       await leaveInvitePage(await setState({ video: msg.video }));
       return;
-    case 'need-state': // Host soll aktuellen Stand schicken (Heartbeat / neuer Gast)
+    case 'need-state': // The host needs to send a heartbeat or sync a new guest.
       await toTab(state.tabId, { kind: 'report-state', reason: msg.reason });
       return;
     case 'event':
@@ -313,10 +312,10 @@ async function handleRtc(msg) {
   }
 }
 
-// ---------- Nachrichten ----------
+// ---------- Messages ----------
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg?.target === 'offscreen') return; // nicht für uns
+  if (msg?.target === 'offscreen') return; // Handled by the offscreen document.
 
   handle(msg, sender)
     .then(sendResponse)
@@ -324,39 +323,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       console.error('[watch-together]', err);
       sendResponse({ error: String(err?.message || err) });
     });
-  return true; // asynchrone Antwort
+  return true; // Keep the channel open for the asynchronous response.
 });
 
 async function handle(msg, sender) {
   if (msg.from === 'offscreen') return fromRtc(msg);
 
-  // Vom Content-Script (Erweiterungsseiten wie das Popup haben eine Extension-URL)
+  // Content scripts run in tabs. Extension pages such as the popup have an extension URL.
   const fromExtensionPage = sender.url?.startsWith(chrome.runtime.getURL(''));
   if (sender.tab && !fromExtensionPage) {
     const state = await getState();
     const inRoomHere = Boolean(state.roomId) && sender.tab.id === state.tabId;
     switch (msg.kind) {
       case 'hello':
-      case 'ping': // ping hält zusätzlich die Firefox-Event-Page wach
+      case 'ping': // Pings also keep the Firefox event page awake.
         return { active: inRoomHere, room: inRoomHere ? roomForTab(state, (await getProfile()).nickname) : null };
       case 'local-state': {
         if (!inRoomHere || state.status !== 'connected') return;
-        // Noch kein Hauptvideo im Raum -> das erste gestartete Video wird es automatisch.
+        // The first video played in a new room becomes the main video automatically.
         if (!state.video && msg.state.reason === 'event' && videoKey(sender.tab.url)) {
           await chooseVideo(sender.tab, (await getProfile()).nickname);
           state.video = (await getState()).video;
         }
-        // Synchronisiert wird nur das Hauptvideo.
+        // Only sync the main video.
         if (await isOnMainVideo(state, sender.tab.url)) await toRtc({ cmd: 'send', msg: msg.state });
         return;
       }
-      case 'set-video': // Button "Zum Hauptvideo machen" auf der Seite
+      case 'set-video': // "Set as main video" in the room bar
         if (inRoomHere) await chooseVideo(sender.tab, (await getProfile()).nickname);
         return;
-      case 'goto-video': // Button "Wechseln" / "Zurück zum Hauptvideo"
+      case 'goto-video': // "Switch" or "Back to main video"
         if (inRoomHere && state.video) await chrome.tabs.update(sender.tab.id, { url: state.video.url });
         return;
-      case 'invite-join': // Klick auf "Beitreten" auf der Einladungsseite
+      case 'invite-join': // The user clicked Join on the invite page.
         return joinRoom(sender.tab.id, msg.roomId, msg.name);
       case 'invite-status':
         return {
@@ -370,7 +369,7 @@ async function handle(msg, sender) {
     return;
   }
 
-  // Vom Popup
+  // Messages from the popup
   switch (msg.kind) {
     case 'get-state': {
       const [state, profile, inviteBase] = await Promise.all([getState(), getProfile(), getInviteBase()]);
@@ -393,7 +392,7 @@ async function handle(msg, sender) {
   }
 }
 
-// ---------- Leiste auf der Seite live aktualisieren ----------
+// ---------- Live updates for the room bar ----------
 
 function roomForTab(state, nickname) {
   return {
@@ -413,13 +412,13 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   await toTab(state.tabId, { kind: 'room', room: roomForTab(state, nickname) });
 });
 
-// Raum verlassen, wenn sein Tab geschlossen wird.
+// Leave the room when its tab closes.
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const state = await getState();
   if (state.roomId && state.tabId === tabId) await leaveRoom();
 });
 
-// Firefox: Wurde die Event Page trotz allem beendet, sind die Verbindungen weg -> neu beitreten.
+// If Firefox unloads the event page, rejoin the room to restore the connections.
 if (!USE_OFFSCREEN) {
   getState().then((state) => {
     if (state.roomId && state.tabId != null) joinRoom(state.tabId, state.roomId);

@@ -3,9 +3,9 @@
 const $ = (id) => document.getElementById(id);
 
 let activeTab = null;
-let data = null; // Zustand vom Hintergrund-Skript: aktueller Raum + nickname + rooms + inviteBase
+let data = null; // The background script supplies the current room, nickname, saved rooms, and invite URL.
 let hasHostAccess = true;
-let openMenu = null; // Raum-ID, deren Menü in der Liste aufgeklappt ist
+let openMenu = null; // ID of the room whose menu is open
 
 const ALL_SITES = { origins: ['<all_urls>'] };
 const send = (message) => chrome.runtime.sendMessage(message);
@@ -36,11 +36,11 @@ function linkFor(room) {
 
 async function copy(button, text, label) {
   await navigator.clipboard.writeText(text);
-  button.textContent = 'Kopiert ✓';
+  button.textContent = 'Copied ✓';
   setTimeout(() => (button.textContent = label), 1500);
 }
 
-// ---------- Darstellung ----------
+// ---------- Rendering ----------
 
 function render() {
   if (!data) return;
@@ -58,7 +58,7 @@ function render() {
   $('other-tab').hidden = !otherTab || data.status === 'error';
 
   if (data.status === 'error') {
-    $('error-text').textContent = data.error || 'Unbekannter Fehler.';
+    $('error-text').textContent = data.error || 'Unknown error.';
     return show('view-error');
   }
   if (inRoom) return renderRoom(otherTab);
@@ -70,10 +70,10 @@ function renderHome() {
   list.replaceChildren(
     ...data.rooms.map((room) => {
       const site = room.video?.title || siteOf(room.video?.url);
-      const join = el('button', { className: 'small primary', textContent: 'Beitreten' });
+      const join = el('button', { className: 'small primary', textContent: 'Join' });
       join.addEventListener('click', () => act({ kind: 'join-room', roomId: room.id, tabId: activeTab.id }));
 
-      const more = el('button', { className: 'small icon', textContent: '⋯', title: 'Mehr' });
+      const more = el('button', { className: 'small icon', textContent: '⋯', title: 'More' });
       more.addEventListener('click', () => {
         openMenu = openMenu === room.id ? null : room.id;
         renderHome();
@@ -105,15 +105,15 @@ function renderHome() {
 }
 
 function roomMenu(room) {
-  const copyBtn = el('button', { className: 'small', textContent: 'Link kopieren' });
-  copyBtn.addEventListener('click', () => copy(copyBtn, linkFor(room), 'Link kopieren'));
+  const copyBtn = el('button', { className: 'small', textContent: 'Copy link' });
+  copyBtn.addEventListener('click', () => copy(copyBtn, linkFor(room), 'Copy link'));
 
-  const renameBtn = el('button', { className: 'small', textContent: 'Umbenennen' });
-  const removeBtn = el('button', { className: 'small danger-text', textContent: 'Entfernen' });
+  const renameBtn = el('button', { className: 'small', textContent: 'Rename' });
+  const removeBtn = el('button', { className: 'small danger-text', textContent: 'Remove' });
   removeBtn.addEventListener('click', () => {
     if (removeBtn.dataset.confirm) return act({ kind: 'remove-room', roomId: room.id });
     removeBtn.dataset.confirm = '1';
-    removeBtn.textContent = 'Wirklich entfernen?';
+    removeBtn.textContent = 'Remove room?';
   });
 
   const menu = el('div', { className: 'room-menu' }, copyBtn, renameBtn, removeBtn);
@@ -135,11 +135,11 @@ function renderRoom(otherTab) {
 
   const others = data.members.filter((m) => !m.self).length;
   const [dot, text] = {
-    connecting: ['pending', 'Verbinde …'],
-    reconnecting: ['pending', 'Verbindung wird wiederhergestellt …'],
+    connecting: ['pending', 'Connecting…'],
+    reconnecting: ['pending', 'Reconnecting…'],
     connected: [
       'ok',
-      others === 0 ? 'Verbunden · du bist allein im Raum' : `Verbunden · ${others + 1} im Raum`
+      others === 0 ? 'Connected · You’re the only one here' : `Connected · ${others + 1} people in the room`
     ]
   }[data.status] || ['pending', '…'];
   $('status-dot').className = `dot ${dot}`;
@@ -147,7 +147,7 @@ function renderRoom(otherTab) {
 
   $('member-list').replaceChildren(
     ...(data.status === 'connected' ? data.members : []).map((m) =>
-      el('li', { textContent: m.self ? `${m.name} (du)` : m.name, className: m.self ? 'self' : '' })
+      el('li', { textContent: m.self ? `${m.name} (you)` : m.name, className: m.self ? 'self' : '' })
     )
   );
 
@@ -155,7 +155,7 @@ function renderRoom(otherTab) {
   $('room-video').hidden = !video;
   if (video) {
     $('room-video-title').textContent = video.title || siteOf(video.url) || video.url;
-    $('room-video-by').textContent = video.by ? `gewählt von ${video.by}` : '';
+    $('room-video-by').textContent = video.by ? `Chosen by ${video.by}` : '';
   }
   const elsewhere = video && !otherTab && videoKey(activeTab?.url) !== video.key;
   $('btn-open-video').hidden = !elsewhere;
@@ -174,7 +174,7 @@ async function act(message) {
   await refresh();
 }
 
-// ---------- Aktionen ----------
+// ---------- Actions ----------
 
 $('btn-nick').addEventListener('click', () => {
   $('form-nick').hidden = !$('form-nick').hidden;
@@ -214,7 +214,7 @@ $('form-rename').addEventListener('submit', async (e) => {
 });
 
 $('btn-copy-link').addEventListener('click', () =>
-  copy($('btn-copy-link'), linkFor({ id: data.roomId, name: data.roomName }), 'Einladungslink kopieren')
+  copy($('btn-copy-link'), linkFor({ id: data.roomId, name: data.roomName }), 'Copy invite link')
 );
 
 $('btn-open-video').addEventListener('click', () => chrome.tabs.update(data.tabId, { url: data.video.url }));
@@ -238,21 +238,21 @@ $('link-goto-tab').addEventListener('click', async (e) => {
 });
 
 $('btn-grant').addEventListener('click', () => {
-  // Muss direkt im Klick passieren (ohne vorheriges await), sonst lehnt Firefox ab.
+  // Firefox requires this request to run in the click handler before any await.
   chrome.permissions.request(ALL_SITES).then((granted) => {
     hasHostAccess = granted;
     render();
   });
 });
 
-// Live-Updates (Verbindungsstatus, Mitglieder, Räume, …)
+// Refresh the connection status, members, and rooms as they change.
 chrome.storage.onChanged.addListener((changes, area) => {
   if ((area === 'session' && changes.wt) || (area === 'sync' && (changes.rooms || changes.nickname))) refresh();
 });
 
 (async () => {
   [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  // Chrome erteilt den Zugriff bei der Installation, Firefox (Manifest V3) nicht immer.
+  // Chrome grants site access at install time. Firefox may ask later for Manifest V3 extensions.
   hasHostAccess = await chrome.permissions.contains(ALL_SITES);
   await refresh();
 })();

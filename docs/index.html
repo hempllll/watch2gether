@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Watch Together – Einladung</title>
-    <meta name="description" content="Videos gemeinsam mit Freunden schauen – Play, Pause und Spulen werden synchronisiert." />
+    <title>Watch Together – Room invitation</title>
+    <meta name="description" content="Watch videos with friends. When anyone plays, pauses, or seeks, everyone stays in sync." />
     <link rel="icon" href="icon128.png" />
     <style>
       :root {
@@ -116,7 +116,7 @@
       a {
         color: var(--accent);
       }
-      /* Ist die Extension installiert, setzt sie data-wt-installed -> Anleitung ausblenden. */
+      /* Hide the instructions once the extension sets data-wt-installed. */
       [data-wt-installed] .only-without-extension {
         display: none;
       }
@@ -136,51 +136,52 @@
       </header>
 
       <div id="invite" hidden>
-        <p class="room">Du wurdest in den Watch Room <strong id="room-name"></strong> eingeladen.</p>
+        <p class="room">You’re invited to join the Watch Room <strong id="room-name"></strong>.</p>
       </div>
       <p id="intro">
-        Videos gemeinsam mit Freunden schauen: Play, Pause und Spulen werden automatisch bei allen im Raum
-        synchronisiert – auf YouTube und vielen anderen Seiten.
+        Watch videos with friends on YouTube and other sites. When anyone plays, pauses, or skips ahead,
+        everyone in the room stays in sync.
       </p>
 
-      <!-- Wird von der Extension befüllt (Beitreten-Button / Status) -->
+      <!-- The extension adds the Join button or connection status here. -->
       <div id="wt-join-slot"></div>
 
       <section class="only-without-extension">
-        <h2>1. Extension installieren</h2>
-        <p><strong>Chrome</strong> (auch Edge, Brave, Opera):</p>
+        <h2>1. Install the extension</h2>
+        <p><strong>Chrome</strong> (also Edge, Brave, and Opera)</p>
         <ol>
           <li>
-            <a href="https://github.com/hempllll/watch2gether/archive/refs/heads/main.zip">ZIP herunterladen</a> und
-            entpacken.
+            <a href="https://github.com/hempllll/watch2gether/archive/refs/heads/main.zip">Download the ZIP file</a>
+            and extract it.
           </li>
-          <li><code>chrome://extensions</code> öffnen und oben rechts den <em>Entwicklermodus</em> einschalten.</li>
-          <li><em>„Entpackte Erweiterung laden“</em> klicken und den Ordner <code>extension</code> wählen.</li>
+          <li>Open <code>chrome://extensions</code> and turn on <em>Developer mode</em> in the top right.</li>
+          <li>Click <em>Load unpacked</em> and select the <code>extension</code> folder.</li>
         </ol>
-        <p><strong>Firefox:</strong></p>
+        <p><strong>Firefox</strong></p>
         <ol>
-          <li>Die <code>.xpi</code>-Datei von der Person holen, die dich eingeladen hat, und in Firefox ziehen.</li>
+          <li>Ask the person who invited you for the signed <code>.xpi</code> file and drag it into Firefox.</li>
           <li>
-            Oder zum Ausprobieren: ZIP wie oben, dann <code>about:debugging#/runtime/this-firefox</code> →
-            <em>„Temporäres Add-on laden…“</em> → <code>extension/manifest.json</code>.
+            To try it until you restart Firefox, download and extract the ZIP file above instead.
+            Open <code>about:debugging#/runtime/this-firefox</code>, click <em>Load Temporary Add-on…</em>,
+            and select <code>extension/manifest.json</code>.
           </li>
         </ol>
-        <h2>2. Diese Seite neu laden</h2>
-        <p>Danach erscheint hier ein Button zum Beitreten.</p>
+        <h2>2. Reload this page</h2>
+        <p>If the extension asks for site access, click <em>Allow access</em>. Reload this invite to see the Join button.</p>
         <p class="muted" id="code-hint" hidden>
-          Alternativ diesen Code im Extension-Popup ins Feld „Einladungslink oder Code“ eingeben:
+          You can also enter this code in the <em>Invite link or code</em> field in the extension popup.
           <span class="code" id="room-code"></span>
         </p>
       </section>
 
       <p class="muted" style="margin-top: 24px">
-        Open Source auf <a href="https://github.com/hempllll/watch2gether">GitHub</a>. Die Raum-ID steht nur hinter dem
-        <code>#</code> in der Adresse und wird nicht an diesen Server übertragen.
+        Watch Together is open source on <a href="https://github.com/hempllll/watch2gether">GitHub</a>.
+        The room ID stays after the <code>#</code> in the URL, so your browser never sends it to this web server.
       </p>
     </main>
 
     <script>
-      // Nur Anzeige – das Beitreten übernimmt die Extension.
+      // This page displays the invite. The extension handles joining the room.
       function show() {
         const params = new URLSearchParams(location.hash.slice(1));
         const roomId = (params.get('r') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -190,9 +191,9 @@
         document.getElementById('code-hint').hidden = !valid;
         if (valid) {
           const name = params.get('n') || 'Watch Room';
-          document.getElementById('room-name').textContent = `„${name}“`;
+          document.getElementById('room-name').textContent = `“${name}”`;
           document.getElementById('room-code').textContent = roomId.replace(/(.{5})(?=.)/g, '$1-');
-          document.title = `Einladung: ${name} – Watch Together`;
+          document.title = `Join “${name}” – Watch Together`;
         }
       }
       window.addEventListener('hashchange', show);

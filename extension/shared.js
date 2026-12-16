@@ -1,15 +1,15 @@
-// Gemeinsame Hilfsfunktionen für Hintergrund-Skript, Popup und Content-Scripts.
-// "var" statt "const": Die Datei darf mehrfach in dieselbe Seite geladen werden
-// (z. B. wenn das Content-Script nachträglich in einen offenen Tab eingefügt wird).
+// Helpers shared by the background script, popup, and content scripts.
+// Use var so the same page can load this file more than once, for example
+// when injecting the content script into an existing tab.
 
 /* eslint-disable no-unused-vars, no-var */
 
-// Hier liegt die Einladungsseite (GitHub Pages, Ordner docs/ im Repo).
-// Für Tests oder Forks überschreibbar: chrome.storage.local.set({ inviteBase: '…' })
+// GitHub Pages serves the invite page from docs/ in this repository.
+// Tests and forks can override it with chrome.storage.local.set({ inviteBase: '…' }).
 var DEFAULT_INVITE_BASE = 'https://hempllll.github.io/watch2gether/';
 
-var ROOM_ID_LENGTH = 20; // 20 Zeichen aus 32 = 100 Bit -> nicht zu erraten
-var ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // ohne 0/O/1/I
+var ROOM_ID_LENGTH = 20; // 20 characters from a 32-character alphabet give 100 bits of randomness.
+var ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Exclude 0, O, 1, and I.
 
 function generateRoomId() {
   const bytes = crypto.getRandomValues(new Uint8Array(ROOM_ID_LENGTH));
@@ -31,8 +31,8 @@ function inviteLink(base, roomId, name) {
   return `${base}#${params}`;
 }
 
-// Akzeptiert Einladungslink oder Code (mit/ohne Bindestriche, klein/groß).
-// Gibt { roomId, name } zurück oder null.
+// Accept an invite link or a case-insensitive code with optional hyphens.
+// Return { roomId, name } or null.
 function parseInvite(input) {
   const text = String(input || '').trim();
   const hash = text.includes('#') ? text.slice(text.indexOf('#') + 1) : '';
@@ -53,11 +53,11 @@ function cleanRoomName(name) {
   return String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
 }
 
-// ---------- Hauptvideo ----------
+// ---------- Main video ----------
 
-// Schlüssel, unter dem zwei Adressen als "dasselbe Video" gelten.
-// YouTube: Video-ID (egal ob watch?v=, youtu.be/, /shorts/, /embed/, /live/ und mit/ohne &t=…).
-// Andere Seiten: Adresse ohne Query und Anker (z. B. netflix.com/watch/81234567).
+// URLs with the same key identify the same video.
+// Use the YouTube ID for watch, youtu.be, shorts, embed, and live URLs, ignoring timestamps.
+// On other sites, use the origin and path without the query or fragment (e.g. netflix.com/watch/81234567).
 function videoKey(url) {
   let u;
   try {
@@ -78,14 +78,14 @@ function videoKey(url) {
   return `${u.origin}${u.pathname.replace(/\/+$/, '') || '/'}`;
 }
 
-// Adresse, die beim Wechseln aufs Hauptvideo geöffnet wird (ohne Zeitmarke).
+// Open the main video at its canonical YouTube URL without a timestamp.
 function videoUrl(url) {
   const key = videoKey(url);
   if (key?.startsWith('youtube:')) return `https://www.youtube.com/watch?v=${key.slice(8)}`;
   return url;
 }
 
-// "Titel - YouTube" -> "Titel", "(3) Titel - YouTube" -> "Titel"
+// "Title - YouTube" -> "Title", "(3) Title - YouTube" -> "Title"
 function cleanTitle(title) {
   return String(title || '')
     .replace(/^\(\d+\)\s*/, '')

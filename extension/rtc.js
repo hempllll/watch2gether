@@ -1,20 +1,20 @@
-// WebRTC-Schicht für Watch Rooms (PeerJS) – browserunabhängig.
-// Chrome: läuft im Offscreen-Dokument (offscreen.js), Firefox: direkt im Hintergrund-Skript.
+// WebRTC for Watch Rooms, built on PeerJS. Chrome runs this code in an offscreen
+// document (offscreen.js). Firefox runs it directly in the background script.
 //
-// Ein Raum hat keinen festen Host. Wer gerade hostet, belegt beim PeerJS-Vermittlungsserver
-// die Adresse "watchroom-<RAUM-ID>-<n>" (n = 0, 1, 2 …). Der Server vergibt jede Adresse nur
-// einmal – dadurch kann es pro Adresse nie zwei Hosts geben.
+// A room has no permanent host. The current host claims "watchroom-<room-id>-<n>"
+// on the PeerJS signaling server, with n starting at 0. Only one peer can hold each
+// address, also called a slot.
 //
-// Beitreten:   Adressen ab 0 durchprobieren. Ist die Adresse frei -> belegen und Host werden.
-//              Ist sie vergeben und der Host antwortet -> Gast. Antwortet er nicht (abgestürzt,
-//              der Server hält die Adresse noch) -> nächste Adresse.
-// Host fällt aus (verlässt den Raum oder keine Lebenszeichen mehr):
-//              Alle Gäste wollen sofort Adresse n+1. Einer bekommt sie und ist neuer Host,
-//              die anderen verbinden sich mit ihm. n+1 ist garantiert frei -> keine Wartezeit,
-//              auch wenn der Server die Adresse des abgestürzten Hosts noch eine Weile festhält.
-// Aufräumen:   Der Host belegt zusätzlich freie niedrigere Adressen (damit Neue direkt bei ihm
-//              landen) und schaut regelmäßig, ob es einen Host mit höherer Adresse gibt
-//              (z. B. nach einem Netzausfall). Dann wechselt er dorthin: der höchste gewinnt.
+// To join, try each slot from 0. Claim a free slot to become the host, or join as
+// a guest if the current host responds. Skip unresponsive hosts.
+//
+// When the host leaves or stops responding, guests compete for slot n+1. One
+// becomes the new host and the others connect to it. This avoids waiting for
+// the server to release the previous host's slot after a crash.
+//
+// The host also claims free lower slots so newcomers can find it quickly. It
+// checks for hosts in higher slots and moves the group there if it finds one.
+// This brings the room back together after a network interruption.
 
 /* global Peer */
 
@@ -22,32 +22,32 @@
 function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, onVideo }) {
   const PREFIX = 'watchroom-';
   const MAX_SLOT = 64;
-  const CONNECT_TIMEOUT_MS = 4000; // so lange warten wir auf einen Host, der vielleicht abgestürzt ist
+  const CONNECT_TIMEOUT_MS = 4000; // How long to wait for a host that may have crashed
   const CLAIM_TIMEOUT_MS = 8000;
-  const PING_MS = 2000; // Lebenszeichen
-  const DEAD_MS = 7000; // ohne Lebenszeichen -> gilt als weg
-  const MAINTENANCE_MS = 5000; // Host: niedrigere Adressen belegen, nach höherem Host schauen
-  const HEARTBEAT_MS = 3000; // Host: aktuellen Videostand an alle
-  const RETRY_MS = 3000; // ohne Verbindung zum Vermittlungsserver: erneut versuchen
+  const PING_MS = 2000; // Keepalive interval
+  const DEAD_MS = 7000; // Treat a silent peer as disconnected after this long.
+  const MAINTENANCE_MS = 5000; // Claim lower slots and check for hosts in higher slots.
+  const HEARTBEAT_MS = 3000; // The host broadcasts the current playback state.
+  const RETRY_MS = 3000; // Retry if the signaling server is unreachable.
 
-  let session = 0; // wird bei jedem Beitreten/Verlassen erhöht -> alte asynchrone Abläufe brechen ab
+  let session = 0; // Increment on join or leave to cancel pending work from the previous session.
   let ctx = null; // { roomId, nick, server, memberId }
   let role = null; // 'host' | 'guest' | null
   let slot = 0;
 
-  let outPeer = null; // Peer mit zufälliger ID für ausgehende Verbindungen (Gast-Verbindung, Proben)
-  let hostConn = null; // Gast: Verbindung zum Host
+  let outPeer = null; // Peer with a random ID for outgoing connections and probes
+  let hostConn = null; // Guest's connection to the host
   let hostLastSeen = 0;
-  const hostPeers = new Map(); // Host: Adresse n -> Peer
+  const hostPeers = new Map(); // Host's slots (slot number -> Peer)
   const members = new Map(); // Host: memberId -> { conn, name, lastSeen }
   let timers = [];
   let maintenanceRunning = false;
 
-  // ---------- Hilfen ----------
+  // ---------- Helpers ----------
 
   const address = (n) => `${PREFIX}${ctx.roomId}-${n}`;
   const peerOptions = () => (ctx.server ? { debug: 0, ...ctx.server } : { debug: 0 });
-  const cleanName = (name) => String(name || '').replace(/\s+/g, ' ').trim().slice(0, 24) || 'Gast';
+  const cleanName = (name) => String(name || '').replace(/\s+/g, ' ').trim().slice(0, 24) || 'Guest';
   const cleanRoomName = (name) => String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
   const isRoomId = (id) => typeof id === 'string' && /^[A-Z2-9]{20}$/.test(id);
 
@@ -72,7 +72,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     };
   }
 
-  // Hauptvideo des Raums: { url, key, title, by, at }
+  // Main video { url, key, title, by, at }
   function sanitizeVideo(v) {
     if (!v || typeof v.url !== 'string' || !/^https?:\/\//.test(v.url) || typeof v.key !== 'string') return null;
     return {
@@ -90,11 +90,11 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
       case 'server-error':
       case 'socket-error':
       case 'socket-closed':
-        return 'Keine Verbindung zum Vermittlungsserver.';
+        return 'Could not connect to the signaling server.';
       case 'browser-incompatible':
-        return 'Dieser Browser unterstützt WebRTC nicht.';
+        return 'This browser does not support WebRTC.';
       default:
-        return `Verbindungsfehler (${err?.type || err?.message || 'unbekannt'}).`;
+        return `Connection error (${err?.type || err?.message || 'unknown'}).`;
     }
   }
 
@@ -102,7 +102,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     try {
       if (conn?.open) conn.send(msg);
     } catch {
-      /* Verbindung gerade weg – wird über close/Lebenszeichen erkannt */
+      /* The close event or a missed ping will detect the lost connection. */
     }
   }
 
@@ -137,7 +137,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     });
   }
 
-  // Versucht, Adresse n zu belegen: { result: 'ok', peer } | { result: 'taken' } | { result: 'error', err }
+  // Try to claim slot n. The result is 'ok' with a peer, 'taken', or 'error' with an error.
   function claim(n) {
     return new Promise((resolve) => {
       const p = new Peer(address(n), peerOptions());
@@ -158,7 +158,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     });
   }
 
-  // Verbindet sich mit dem Host auf Adresse n: { result: 'ok', conn } | 'unavailable' | 'timeout'
+  // Connect to the host in slot n. The result is 'ok' with a connection, 'unavailable', or 'timeout'.
   function connectTo(n) {
     return new Promise((resolve) => {
       const target = address(n);
@@ -173,7 +173,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
         resolve(r);
       };
       const onOpen = () => done({ result: 'ok', conn });
-      // Nachrichten, die vor der Übernahme durch becomeGuest() eintreffen, nicht verlieren.
+      // Buffer messages that arrive before becomeGuest() takes over.
       conn.wtBuffer = [];
       conn.wtBufferFn = (data) => conn.wtBuffer.push(data);
       conn.on('data', conn.wtBufferFn);
@@ -199,11 +199,11 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     members.clear();
   }
 
-  // ---------- Raum finden (Beitreten und Host-Wechsel) ----------
+  // ---------- Find the room on join or host change ----------
 
   async function findRoom(startSlot, mySession) {
-    // Erst belegen, dann verbinden: Belegen antwortet sofort ("frei" oder "vergeben"), während
-    // der Server eine Verbindung zu einer leeren Adresse erst nach ~5 s als gescheitert meldet.
+    // Claim a slot before trying to connect. The server answers claims immediately,
+    // but a connection attempt to an empty slot can take about five seconds to fail.
     for (let n = startSlot; n < MAX_SLOT; n++) {
       if (mySession !== session) return;
       const cl = await claim(n);
@@ -211,7 +211,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
       if (cl.result === 'ok') return becomeHost(n, cl.peer, mySession);
       if (cl.result === 'error') return retryLater(startSlot, mySession, cl.err);
 
-      // Adresse vergeben -> dort sitzt ein Host. Lebt er noch?
+      // The slot is taken. Check whether the host is still reachable.
       try {
         await ensureOutPeer(mySession);
       } catch (err) {
@@ -221,9 +221,9 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
       const c = await connectTo(n);
       if (mySession !== session) return c.conn?.close();
       if (c.result === 'ok') return becomeGuest(n, c.conn, mySession);
-      // keine Antwort -> abgestürzter Host hält die Adresse noch -> nächste Adresse
+      // A crashed host may still hold this slot. Try the next one.
     }
-    onStatus({ status: 'error', error: 'Raum nicht erreichbar. Bitte später erneut versuchen.' });
+    onStatus({ status: 'error', error: 'Could not reach the room. Please try again later.' });
   }
 
   function retryLater(startSlot, mySession, err) {
@@ -232,7 +232,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     setTimeout(() => findRoom(startSlot, mySession), RETRY_MS);
   }
 
-  // ---------- Gast ----------
+  // ---------- Guest ----------
 
   function becomeGuest(n, conn, mySession) {
     dropHostPeers();
@@ -300,7 +300,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     hostConn = null;
     role = null;
     onStatus({ status: 'reconnecting', role: null, error: null });
-    // Kurz zufällig warten, damit nicht alle exakt gleichzeitig um die neue Adresse rangeln.
+    // Stagger the guests' attempts to claim the next slot.
     setTimeout(() => findRoom(lastSlot + 1, mySession), Math.random() * 400);
   }
 
@@ -314,7 +314,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     hostPeers.set(n, peer);
     attachHostPeer(peer, mySession);
     onStatus({ status: 'connected', role, slot, error: null, members: memberList() });
-    maintenance(mySession); // sofort prüfen, ob es schon einen Host mit höherer Adresse gibt
+    maintenance(mySession); // Check for a host in a higher slot right away.
   }
 
   function attachHostPeer(peer, mySession) {
@@ -329,13 +329,13 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
         const name = cleanName(conn.metadata?.name);
         members.set(memberId, { conn, name, lastSeen: Date.now() });
         broadcastMembers();
-        if (!existing) broadcastEvent(`${name} ist beigetreten`, memberId);
-        // Hauptvideo: Kennt der Host noch keins, übernimmt er das des Gastes (z. B. nach einem
-        // Host-Wechsel oder wenn der Raum leer war). Sonst bekommt der Gast das des Raums.
+        if (!existing) broadcastEvent(`${name} joined the room`, memberId);
+        // A new host or an empty room can recover the guest's saved main video.
+        // If the host already has one, send it to the guest.
         const guestVideo = sanitizeVideo(conn.metadata?.video);
         if (!ctx.video && guestVideo) setVideo(guestVideo, memberId);
         else if (ctx.video) safeSend(conn, { type: 'video', video: ctx.video });
-        onNeedState('sync'); // neuer Gast bekommt sofort den aktuellen Stand
+        onNeedState('sync'); // Send the new guest the current playback state immediately.
       });
       conn.on('data', (data) => {
         const m = members.get(memberId);
@@ -348,11 +348,11 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
       conn.on('error', drop);
     });
     peer.on('disconnected', () => {
-      // Nur die Verbindung zum Vermittlungsserver ist weg; bestehende Verbindungen laufen weiter.
+      // Existing peer connections survive a signaling server disconnect.
       if (mySession === session && !peer.destroyed) peer.reconnect();
     });
     peer.on('error', () => {
-      /* einzelne Fehler (z. B. Server kurz weg) – reconnect übernimmt */
+      /* Reconnection handles temporary failures such as a brief server outage. */
     });
   }
 
@@ -405,7 +405,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     conn.close();
     if (role === 'host') {
       broadcastMembers();
-      broadcastEvent(`${m.name} hat den Raum verlassen`);
+      broadcastEvent(`${m.name} left the room`);
     }
   }
 
@@ -431,8 +431,8 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     onEvent(text);
   }
 
-  // Die nächsten Adressen parallel abfragen; der erste Host, der antwortet, gewinnt.
-  // (Nicht auf die anderen warten – leere Adressen meldet der Server erst nach Sekunden.)
+  // Probe the next slots in parallel and use the first host to respond.
+  // Waiting for empty slots would add several seconds.
   function probeHigher() {
     return new Promise((resolve) => {
       let pending = 3;
@@ -449,21 +449,21 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     });
   }
 
-  // Host: niedrigere freie Adressen belegen und nach einem Host mit höherer Adresse schauen.
+  // Keep the room reachable by claiming lower slots and checking higher ones.
   async function maintenance(mySession) {
     if (maintenanceRunning || role !== 'host' || mySession !== session) return;
     maintenanceRunning = true;
     try {
-      // 1) Gibt es einen Host mit höherer Adresse? Dann ist er der richtige -> dorthin wechseln.
+      // 1) Join a host in a higher slot if one exists.
       await ensureOutPeer(mySession);
       const found = await probeHigher();
       if (mySession !== session || role !== 'host') return found?.conn.close();
       if (found) {
-        relay({ type: 'bye' }); // eigene Gäste ziehen mit um
+        relay({ type: 'bye' }); // Prompt our guests to find the new host too.
         return becomeGuest(found.n, found.conn, mySession);
       }
 
-      // 2) Freie niedrigere Adressen belegen, damit Neue direkt hier landen.
+      // 2) Claim free lower slots so new members reach this host directly.
       for (let n = 0; n < slot; n++) {
         if (hostPeers.has(n)) continue;
         const cl = await claim(n);
@@ -474,13 +474,13 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
         }
       }
     } catch {
-      /* nächster Durchlauf versucht es erneut */
+      /* Try again on the next maintenance cycle. */
     } finally {
       maintenanceRunning = false;
     }
   }
 
-  // ---------- Öffentliche Schnittstelle ----------
+  // ---------- Public API ----------
 
   function join({ roomId, nick, server, video }) {
     leave();
@@ -519,7 +519,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     timers = [];
     if (role === 'host') relay({ type: 'bye' });
     if (role === 'guest') safeSend(hostConn, { type: 'bye' });
-    // kurz Zeit lassen, damit "bye" noch rausgeht
+    // Give "bye" time to reach peers before closing the connections.
     const peers = [...hostPeers.values(), outPeer].filter(Boolean);
     const conns = [hostConn, ...[...members.values()].map((m) => m.conn)].filter(Boolean);
     setTimeout(() => {
@@ -533,7 +533,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     role = null;
   }
 
-  // Eigenen Videostand an alle schicken.
+  // Share the local playback state with everyone.
   function send(msg) {
     if (!ctx || !isValidState(msg)) return;
     const clean = sanitizeState(msg, ctx.nick);
@@ -541,7 +541,7 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     else if (role === 'guest') safeSend(hostConn, clean);
   }
 
-  // Raum-Nachricht (Umbenennen, Umzug) an alle; der Absender wendet sie selbst lokal an.
+  // Broadcast a room rename or move. The sender applies the change locally.
   function broadcast(msg) {
     if (role === 'host') relay(msg);
     else if (role === 'guest') safeSend(hostConn, msg);
@@ -554,8 +554,8 @@ function createRtc({ onStatus, onRemote, onNeedState, onEvent, onMeta, onMove, o
     else if (role === 'guest') safeSend(hostConn, { type: 'hello', name: ctx.nick });
   }
 
-  // Neues Hauptvideo festlegen. Host: an alle verteilen. Gast: an den Host, der verteilt.
-  // fromMemberId: Host leitet die Wahl eines Gastes weiter (nicht an ihn zurück).
+  // Guests send their choice of main video to the host, who shares it with the room.
+  // The host uses fromMemberId to avoid echoing the choice back to the sender.
   function setVideo(video, fromMemberId) {
     if (!ctx) return;
     const clean = sanitizeVideo(video);

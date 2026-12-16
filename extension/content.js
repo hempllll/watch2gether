@@ -1,5 +1,5 @@
-// Content-Script: läuft in jeder Seite (und jedem iframe), wird aber erst aktiv,
-// wenn dieser Tab zu einer Watch-Together-Session gehört.
+// This content script runs on every page and in every iframe. It only becomes
+// active when the tab joins a Watch Together room.
 
 /* global videoKey */
 
@@ -7,23 +7,23 @@
   if (window.__watchTogetherLoaded) return;
   window.__watchTogetherLoaded = true;
 
-  const SCAN_MS = 1000; // wie oft nach dem (neuen) Haupt-Video gesucht wird
-  const PING_MS = 20000; // Sicherheitsnetz: Firefox beendet untätige Hintergrund-Skripte nach 30 s
-  const ECHO_MS = 1500; // so lange gelten Events, die zum angewendeten Remote-Zustand passen, als Echo
-  const DRIFT_EVENT = 0.4; // Sekunden Abweichung, ab der bei Play/Pause/Seek nachgezogen wird
-  const DRIFT_HEARTBEAT = 1.5; // großzügiger beim regelmäßigen Abgleich
+  const SCAN_MS = 1000; // How often to look for a new player
+  const PING_MS = 20000; // Keep the Firefox background script awake before its 30-second idle timeout.
+  const ECHO_MS = 1500; // Treat events matching the last remote update as echoes during this window.
+  const DRIFT_EVENT = 0.4; // Maximum drift in seconds after a play, pause, or seek event
+  const DRIFT_HEARTBEAT = 1.5; // Allow more drift during periodic syncs.
 
   let active = false;
-  let room = null; // Raum-Zustand vom Hintergrund-Skript (Name, Mitglieder, Hauptvideo, …)
+  let room = null; // Room state from the background script (name, members, main video, etc.)
   let lastHref = location.href;
   let video = null;
   let scanTimer = null;
   let pingTimer = null;
-  let lastApplied = null; // { paused, time, rate, at } – zuletzt von Freunden übernommener Zustand
+  let lastApplied = null; // Last remote playback state applied locally { paused, time, rate, at }
 
-  // ---------- Video finden ----------
+  // ---------- Find the video ----------
 
-  // Seiten-spezifische Selektoren zuerst, danach: größtes <video> auf der Seite.
+  // Try site-specific selectors first, then fall back to the largest <video> on the page.
   const SITE_SELECTORS = ['#movie_player video', 'ytd-player video'];
 
   function findVideo() {
@@ -59,16 +59,16 @@
 
   function scan() {
     bind(findVideo());
-    // YouTube wechselt Videos ohne Neuladen der Seite -> Adresse beobachten.
+    // Watch the URL because YouTube can switch videos without reloading the page.
     if (location.href !== lastHref) {
       lastHref = location.href;
       renderBar();
     } else if (bar && room && window === window.top) {
-      placeBar(); // YouTube baut Teile der Seite nachträglich (neu) auf
+      placeBar(); // YouTube can rebuild parts of the page after it loads.
     }
   }
 
-  // ---------- Aktivieren / Deaktivieren ----------
+  // ---------- Enable or disable syncing ----------
 
   function setActive(on) {
     if (on === active) return;
@@ -88,7 +88,7 @@
   }
 
   function ping() {
-    // Nur der Top-Frame pingt, das reicht für den ganzen Tab.
+    // One ping from the top frame covers the entire tab.
     if (window !== window.top) return;
     chrome.runtime
       .sendMessage({ kind: 'ping' })
@@ -99,7 +99,7 @@
       .catch(() => {});
   }
 
-  // ---------- Lokale Änderungen -> Freunde ----------
+  // ---------- Send local playback changes to the room ----------
 
   function currentState(reason) {
     return {
@@ -116,7 +116,7 @@
     chrome.runtime.sendMessage({ kind: 'local-state', state: currentState(reason) }).catch(() => {});
   }
 
-  // Ist dieses Event nur die Folge davon, dass wir gerade Remote-Zustand angewendet haben?
+  // Did applying a remote update trigger this event?
   function isEcho() {
     if (!lastApplied) return false;
     const age = Date.now() - lastApplied.at;
@@ -127,12 +127,12 @@
 
   function onLocalEvent() {
     if (isEcho()) return;
-    lastApplied = null; // eigene Aktion -> spätere Events sind kein Echo des letzten Syncs mehr
+    lastApplied = null; // A local action ends the echo window for the last remote update.
     hidePlayPrompt();
     sendState('event');
   }
 
-  // ---------- Freunde -> lokales Video ----------
+  // ---------- Apply remote changes to the local video ----------
 
   function applyRemote(msg) {
     if (!video || isAdPlaying()) return;
@@ -160,10 +160,10 @@
       }
     }
 
-    // Wer hat was gemacht? Nur bei echten Aktionen, nicht beim regelmäßigen Abgleich.
+    // Show who acted. Periodic syncs stay silent.
     if (msg.reason === 'event' && msg.by) {
-      if (needPlayPause) showToast(`${msg.by} hat ${msg.paused ? 'pausiert' : 'abgespielt'}`);
-      else if (needSeek) showToast(`${msg.by} hat zu ${formatTime(msg.time)} gespult`);
+      if (needPlayPause) showToast(`${msg.by} ${msg.paused ? 'paused' : 'pressed play'}`);
+      else if (needSeek) showToast(`${msg.by} skipped to ${formatTime(msg.time)}`);
     }
   }
 
@@ -175,16 +175,17 @@
     return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
   }
 
-  // ---------- Kurze Hinweise im Video ("Lisa hat pausiert") ----------
+  // ---------- In-video notifications ("Lisa paused") ----------
 
   let toastBox = null;
 
   function showToast(text, action) {
-    // Im Vollbild ist nur das Vollbild-Element sichtbar -> Hinweise dort anzeigen.
+    // In fullscreen mode, only descendants of the fullscreen element are visible.
     const parent = document.fullscreenElement || document.documentElement;
     if (!toastBox || toastBox.parentNode !== parent) {
       toastBox?.remove();
       toastBox = document.createElement('div');
+      toastBox.lang = 'en';
       toastBox.setAttribute('data-wt-toasts', '');
       Object.assign(toastBox.style, {
         position: 'fixed',
@@ -239,12 +240,12 @@
     setTimeout(() => toast.remove(), visibleMs + 400);
   }
 
-  // ---------- Raum-Leiste auf der Seite ----------
-  // YouTube: unter dem Player (über dem Titel). Andere Seiten: kleine schwebende Leiste unten links.
-  // Shadow DOM, damit sich Seiten-CSS und unsere Styles nicht gegenseitig stören.
+  // ---------- Room bar ----------
+  // Place the bar between the YouTube player and title. On other sites it floats at the bottom left.
+  // The shadow DOM isolates the bar's styles from the page.
 
   let bar = null;
-  let changedByOther = null; // Schlüssel eines Hauptvideos, das jemand anderes gerade neu gewählt hat
+  let changedByOther = null; // Key of the main video another member just chose
 
   const BAR_CSS = `
     :host { all: initial; display: block; }
@@ -276,12 +277,13 @@
     button:hover { filter: brightness(1.1); }
   `;
 
-  // Logo direkt eingebettet (Bilder der Extension dürfte die Seite nicht laden).
+  // Embed the logo because the page cannot load images from the extension.
   const LOGO_SVG = `<svg class="logo" viewBox="0 0 20 20" aria-hidden="true"><rect width="20" height="20" rx="4.4" fill="#e5484d"/><path d="M7.2 5.2v8l6.8-4z" fill="#fff"/><circle cx="7.6" cy="16" r="1.4" fill="#fff"/><circle cx="12.4" cy="16" r="1.4" fill="#fff"/></svg>`;
 
   function ensureBar() {
     if (bar) return bar;
     const host = document.createElement('watch-together-bar');
+    host.lang = 'en';
     host.setAttribute('data-wt-bar', '');
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `<style>${BAR_CSS}</style><div class="wt"></div>`;
@@ -294,7 +296,7 @@
   }
 
   function placeBar() {
-    // YouTube-Videoseite: unter dem Player einhängen. Sonst schwebend.
+    // Attach the bar below the YouTube player when available.
     const below = document.querySelector('ytd-watch-flexy:not([hidden]) #below');
     if (below && location.pathname === '/watch') {
       if (bar.host.parentNode !== below || below.firstElementChild !== bar.host) below.prepend(bar.host);
@@ -317,7 +319,7 @@
     placeBar();
 
     const name = `<b>${esc(room.roomName)}</b>`;
-    const title = room.video ? `„${esc(room.video.title || room.video.url)}“` : '';
+    const title = room.video ? `“${esc(room.video.title || room.video.url)}”` : '';
     const hereKey = videoKey(location.href);
     const pageHasVideo = Boolean(hereKey && document.querySelector('video'));
     const btn = (action, label, primary) => `<button data-action="${action}"${primary ? ' class="primary"' : ''}>${label}</button>`;
@@ -325,20 +327,20 @@
     let actions = '';
 
     if (room.status !== 'connected') {
-      text = `<span class="dot warn"></span>${name} · ${room.status === 'reconnecting' ? 'Verbindung wird wiederhergestellt …' : 'Verbinde …'}`;
+      text = `<span class="dot warn"></span>${name} · ${room.status === 'reconnecting' ? 'Reconnecting…' : 'Connecting…'}`;
     } else if (!room.video) {
-      text = `<span class="dot warn"></span>${name} · <span class="sub">Noch kein Hauptvideo – starte ein Video, dann wird es das Hauptvideo.</span>`;
-      if (pageHasVideo) actions = btn('set-video', 'Zum Hauptvideo machen', true);
+      text = `<span class="dot warn"></span>${name} · <span class="sub">No main video yet. Play a video to set it as the main video.</span>`;
+      if (pageHasVideo) actions = btn('set-video', 'Set as main video', true);
     } else if (hereKey === room.video.key) {
       changedByOther = null;
-      text = `<span class="dot ok"></span><b>Hauptvideo</b> von ${name} · <span class="sub">${esc(room.members.join(', '))}</span>`;
+      text = `<span class="dot ok"></span><b>Main video</b> for ${name} · <span class="sub">${esc(room.members.join(', '))}</span>`;
     } else {
       const byOther = changedByOther === room.video.key;
       text = byOther
-        ? `<span class="dot warn"></span><b>${esc(room.video.by)}</b> hat ${title} als Hauptvideo von ${name} gewählt.`
-        : `<span class="dot warn"></span>Nicht das Hauptvideo von ${name} – Sync pausiert. <span class="sub">Hauptvideo: ${title}</span>`;
-      actions = btn('goto-video', byOther ? 'Wechseln' : 'Zurück zum Hauptvideo', true);
-      if (pageHasVideo) actions += btn('set-video', 'Dieses zum Hauptvideo machen');
+        ? `<span class="dot warn"></span><b>${esc(room.video.by)}</b> chose ${title} as the main video for ${name}.`
+        : `<span class="dot warn"></span>Sync paused. <span class="sub">The main video for ${name} is ${title}.</span>`;
+      actions = btn('goto-video', byOther ? 'Switch' : 'Back to main video', true);
+      if (pageHasVideo) actions += btn('set-video', 'Set as main video');
     }
 
     bar.box.innerHTML = `${LOGO_SVG}<span class="text">${text}</span><span class="actions">${actions}</span>`;
@@ -347,25 +349,26 @@
   function setRoom(next) {
     const prev = room;
     room = next;
-    // Jemand anderes hat ein neues Hauptvideo gewählt -> Hinweis mit "Wechseln" (sichtbar auch im Vollbild).
+    // Offer a Switch button when someone else changes the main video, even in fullscreen.
     const changed = prev?.video && next?.video && prev.video.key !== next.video.key;
     if (changed && next.video.by !== next.nickname && videoKey(location.href) !== next.video.key) {
       changedByOther = next.video.key;
-      showToast(`${next.video.by} hat ein neues Hauptvideo gewählt`, {
-        label: 'Wechseln',
+      showToast(`${next.video.by} chose a new main video`, {
+        label: 'Switch',
         onClick: () => chrome.runtime.sendMessage({ kind: 'goto-video' }).catch(() => {})
       });
     }
     renderBar();
   }
 
-  // Browser blockieren Autoplay mit Ton ohne vorherigen Klick -> kleinen Hinweis anzeigen.
+  // Ask for a click if the browser blocks autoplay with sound.
   let prompt = null;
 
   function showPlayPrompt() {
     if (prompt || !video) return;
     prompt = document.createElement('button');
-    prompt.textContent = '▶ Watch Together: Klicken, um mitzuschauen';
+    prompt.lang = 'en';
+    prompt.textContent = '▶ Click to watch together';
     Object.assign(prompt.style, {
       position: 'fixed',
       bottom: '24px',
@@ -393,7 +396,7 @@
     prompt = null;
   }
 
-  // ---------- Nachrichten vom Service Worker ----------
+  // ---------- Messages from the background script ----------
 
   chrome.runtime.onMessage.addListener((msg) => {
     switch (msg?.kind) {
@@ -409,7 +412,7 @@
         applyRemote(msg.msg);
         break;
       case 'toast':
-        // Beitreten/Verlassen: nur im obersten Frame anzeigen, sonst doppelt.
+        // Show join and leave notifications in the top frame only to avoid duplicates.
         if (active && window === window.top) showToast(msg.text);
         break;
       case 'room':
@@ -421,7 +424,7 @@
     }
   });
 
-  // Nach dem Laden (z. B. neue Seite im Session-Tab) fragen, ob wir aktiv sein sollen.
+  // Check whether this tab belongs to a room after each page load.
   chrome.runtime
     .sendMessage({ kind: 'hello' })
     .then((res) => {

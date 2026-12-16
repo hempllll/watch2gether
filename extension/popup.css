@@ -163,7 +163,7 @@ input {
   background: var(--bg);
 }
 
-/* Raumliste */
+/* Room list */
 
 #room-list {
   display: flex;
@@ -228,7 +228,7 @@ input {
   border-top: 1px solid var(--line);
 }
 
-/* Im Raum */
+/* Current room */
 
 .room-head {
   display: flex;

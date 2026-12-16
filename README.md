@@ -1,151 +1,170 @@
 # Watch Together
 
-Browser-Extension für **Chrome und Firefox**, mit der man Videos gemeinsam mit Freunden schaut. Man erstellt einen **Watch Room**, schickt den Freunden einmal den Einladungslink, und ab dann werden **Play, Pause, Spulen und Wiedergabegeschwindigkeit** zwischen allen im Raum synchronisiert. Der Raum bleibt gespeichert und kann jederzeit wieder betreten werden, ganz ohne neuen Code.
+Watch videos with friends in **Chrome and Firefox**. Create a **Watch Room**, share its invite link once, and come back whenever you like. When anyone plays, pauses, seeks, or changes the playback speed, everyone watching the room’s **main video** stays in sync.
 
-- Optimiert für **YouTube**, funktioniert aber auf jeder Seite mit einem HTML5-`<video>`-Player (auch in iframes).
-- **Kein eigener Server nötig:** Die Browser verbinden sich direkt per WebRTC (Peer-to-Peer). Zum gegenseitigen Finden wird der kostenlose öffentliche [PeerJS](https://peerjs.com)-Server genutzt, die Einladungsseite liegt auf GitHub Pages.
-- **Browserübergreifend:** Chrome- und Firefox-Nutzer können im selben Raum sein.
-- **Hauptvideo pro Raum:** Jeder Raum hat ein Hauptvideo. Synchronisiert wird nur, wer gerade darauf ist. Eine Leiste direkt auf der Seite zeigt, ob man auf dem Hauptvideo ist. Mit einem Klick kann man das aktuelle Video zum Hauptvideo machen oder zum Hauptvideo zurückwechseln.
-- **Spitznamen:** Man sieht, wer im Raum ist, und im Video erscheinen kurze Hinweise wie „Lisa hat pausiert“.
-- Jeder braucht das Video selbst (z. B. dasselbe YouTube-Video oder denselben Streaming-Account). Übertragen werden nur Steuerbefehle, kein Bild und kein Ton.
+- Mix Chrome and Firefox in the same room.
+- Watch on YouTube or other sites with an HTML5 `<video>` player, including players in iframes.
+- Browse other videos without interrupting the room. A bar on the page lets you return to the main video or choose a new one.
+- See who’s in the room and get brief notifications such as “Lisa paused.”
+- Connect directly over WebRTC. The public [PeerJS](https://peerjs.com) server helps browsers find each other, and GitHub Pages hosts the invite page. You can run the extension without hosting a server.
+
+Each person needs access to the video, including any required streaming subscription. Watch Together shares playback controls and room information. Each browser streams the audio and video directly from the video site.
 
 ## Installation
 
-Für beide Browser wird derselbe Ordner `extension/` verwendet. Zuerst das Repo herunterladen: auf GitHub **Code → Download ZIP** klicken und entpacken, oder:
+Both browsers use the same [`extension/`](extension/) folder. [Download the ZIP file](https://github.com/hempllll/watch2gether/archive/refs/heads/main.zip) and extract it, or clone the repository.
 
 ```bash
 git clone https://github.com/hempllll/watch2gether
+cd watch2gether
 ```
 
-### Chrome (auch Edge, Brave, Opera)
+### Chrome, Edge, Brave, and Opera
 
-1. `chrome://extensions` öffnen.
-2. Oben rechts den **Entwicklermodus** einschalten.
-3. **„Entpackte Erweiterung laden“** klicken und den Ordner `extension/` auswählen.
-4. Optional: Über das Puzzle-Symbol in der Toolbar die Extension anpinnen.
+1. Open `chrome://extensions` in Chrome or the extensions page in your browser.
+2. Turn on **Developer mode** in the top right.
+3. Click **Load unpacked** and select the `extension/` folder.
+4. To keep Watch Together handy, open the extensions menu in the toolbar and pin it.
 
-Die Extension bleibt nach einem Neustart installiert. Nach Code-Änderungen auf der Extension-Karte auf das Neu-laden-Symbol klicken.
+The extension stays installed when you restart the browser. After editing the code, click the reload icon on the extension card.
 
-### Firefox (ab Version 128)
+### Firefox 128 or later
 
-**Zum Ausprobieren (bis zum nächsten Firefox-Neustart):**
+To try the extension until the next Firefox restart, follow these steps.
 
-1. `about:debugging#/runtime/this-firefox` öffnen.
-2. **„Temporäres Add-on laden…“** klicken und die Datei `extension/manifest.json` auswählen.
-3. Beim ersten Öffnen des Popups ggf. **„Zugriff erlauben“** klicken. Firefox erteilt Manifest-V3-Add-ons den Zugriff auf Webseiten nicht immer automatisch, ohne ihn kann die Extension das Video nicht steuern.
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Click **Load Temporary Add-on…** and select `extension/manifest.json`.
+3. Open the Watch Together popup. If you see **Allow access**, click it so the extension can control videos on websites.
 
-**Dauerhaft installieren:** Firefox installiert dauerhaft nur von Mozilla signierte Add-ons. Das Signieren ist kostenlos, auch als **„nicht gelistet“**, also ohne öffentlichen Store-Eintrag, nur zum Teilen mit Freunden:
+For a permanent installation, use a Mozilla-signed `.xpi` file. You can sign an add-on for free and distribute it privately as an **unlisted** extension.
 
-1. Auf [addons.mozilla.org](https://addons.mozilla.org/developers/) ein Entwicklerkonto anlegen und unter *Tools → Manage API Keys* einen API-Schlüssel erzeugen.
-2. Signieren:
+1. Create a developer account on [addons.mozilla.org](https://addons.mozilla.org/developers/) and generate credentials under **Tools → Manage API Keys**.
+2. From the repository root, run the signing command with your credentials.
+
    ```bash
    WEB_EXT_API_KEY=… WEB_EXT_API_SECRET=… npm run firefox:sign
    ```
-3. Die erzeugte `.xpi`-Datei (im Ordner `web-ext-artifacts/`) per Drag-and-drop in Firefox ziehen und an Freunde weitergeben.
 
-Alternativ kann man den Ordner `extension/` als ZIP manuell auf addons.mozilla.org hochladen (*Submit a New Add-on → On your own*).
+3. Drag the signed `.xpi` file from `web-ext-artifacts/` into Firefox. You can share this file with friends.
 
-## Benutzung
+You can also run `npm run zip` and upload the resulting ZIP file on addons.mozilla.org under **Submit a New Add-on → On your own**.
 
-1. **Spitzname:** Im Popup oben rechts auf den Namen klicken und einen Spitznamen festlegen. Er gilt für alle Räume.
-2. **Raum erstellen:** Video öffnen, auf das Extension-Icon klicken, einen Namen eingeben (z. B. „Filmabend“) und **„Erstellen“** klicken.
-3. **Freunde einladen:** **„Einladungslink kopieren“** klicken und den Link verschicken. Wer ihn öffnet, sieht einen Button **„Raum beitreten“** und landet danach automatisch beim Video, das im Raum läuft. Ohne installierte Extension zeigt die Seite die Installationsanleitung.
-4. **Gemeinsam schauen:** Jeder kann pausieren, abspielen oder spulen, und alle anderen folgen.
-5. **Video wechseln:** Im Raum-Tab ein anderes Video öffnen. Die Leiste unter dem Player meldet „Nicht das Hauptvideo – Sync pausiert“. Ein Klick auf **„Dieses zum Hauptvideo machen“**, und alle anderen bekommen den Hinweis „Lisa hat ein neues Hauptvideo gewählt“ mit dem Button **„Wechseln“**.
-6. **Später wieder rein:** Unter **„Meine Räume“** im Popup auf **„Beitreten“** klicken. Gespeicherte Räume werden über `chrome.storage.sync` mit den eigenen Geräten synchronisiert.
+## Watch together
 
-Statt des Links kann man auch den Code (z. B. `K7QF2-M9XAB-CDEFG-HJKLM`) ins Feld „Einladungslink oder Code“ eintippen.
+1. **Pick a nickname.** Click your name in the top right of the popup. Your nickname appears in every room.
+2. **Create a room.** Open a video, click the extension icon, enter a room name such as “Movie Night,” and click **Create**. Play the video to make it the room’s main video.
+3. **Invite friends.** Click **Copy invite link** and share the link. Friends who open it can click **Join “Movie Night”** to go straight to the main video. The invite page shows installation instructions to anyone who still needs the extension.
+4. **Control playback together.** Anyone can play, pause, skip to another point, or change the speed. If your browser blocks autoplay, click **▶ Click to watch together** near the bottom of the video.
+5. **Come back later.** Open the popup and click **Join** next to a saved room under **My rooms**. Saved rooms and your nickname sync across your devices through `chrome.storage.sync` when browser sync is enabled.
 
-Weitere Funktionen im Raum: **umbenennen** (✎, gilt für alle), **„Zum Hauptvideo wechseln“** und **„Neuen Link erzeugen“**. Letzteres zieht den Raum auf eine neue ID um, alle Anwesenden ziehen automatisch mit, und alte Links funktionieren nicht mehr. Das ist praktisch, wenn ein Link in falsche Hände geraten ist.
+You can also paste a link or type a code such as `K7QF2-M9XAB-CDEFG-HJKLM` into **Invite link or code**. Codes work in either case, with or without hyphens.
 
-### Das Hauptvideo
+The room stays attached to the tab where you joined. Closing that tab or clicking **Leave room** leaves the room. To rename the room for everyone currently connected, click the pencil next to its name.
 
-- Ein neuer Raum hat noch kein Hauptvideo. **Das erste Video, das jemand im Raum startet, wird es automatisch.**
-- Danach ändert es sich nur per Klick auf „Zum Hauptvideo machen“. Wer im Raum-Tab herumstöbert, stört also niemanden.
-- Synchronisiert werden nur alle, die gerade auf dem Hauptvideo sind. Ein anderes Video wird nie ferngesteuert.
-- Der Raum merkt sich sein Hauptvideo, auch über Host-Wechsel hinweg. Beim Beitreten über den Link landet man direkt dort, über „Meine Räume“ hilft die Leiste mit „Zurück zum Hauptvideo“.
-- **Gleiches Video erkennen:** Bei YouTube zählt die Video-ID, deshalb sind `youtube.com/watch?v=…&t=30`, `youtu.be/…` und `/shorts/…` dasselbe Video. Auf anderen Seiten zählt die Adresse ohne `?…` und `#…`.
-- **Die Leiste** steht auf YouTube unter dem Player, auf anderen Seiten schwebt sie unten links. Im Vollbild erscheinen die Hinweise oben im Bild.
+**Anyone with the invite link or code can join.** If you need to replace a shared link, click **Create new link** and confirm. Everyone currently connected moves to a new room ID automatically. Send the new link to anyone who was away. The old link no longer leads to your group.
 
-Der Raum gilt für den Tab, in dem man beigetreten ist. Wird der Tab geschlossen, verlässt man den Raum. Ein gespeicherter Raum ist dabei kein Geheimnis: **Wer den Link oder Code kennt, kann jederzeit beitreten.**
+### Choose the main video
 
-> Falls ein Browser automatisches Abspielen blockiert, erscheint unten im Video ein Button „Klicken, um mitzuschauen“.
+The first video anyone plays in a new room becomes the main video. After that, switching to another page only affects your own tab until you choose a new main video.
 
-## Wie es funktioniert
+| What you want to do | How to do it |
+| --- | --- |
+| Browse other videos | Open another video in the room tab. The bar says **Sync paused** and shows the room’s main video. |
+| Return to the group | Click **Back to main video** in the bar or **Go to main video** in the popup. |
+| Pick a new video for the room | Open it in the room tab and click **Set as main video**. Everyone else can choose when to switch. |
+| Follow someone else’s choice | Click **Switch** when a notification such as “Lisa chose a new main video” appears. |
 
+On YouTube the bar sits below the player. On other sites it floats in the bottom left. Notifications appear at the top of the screen, including in fullscreen mode.
+
+The room remembers the main video across host changes. Joining through an invite page opens that video automatically. Joining through **My rooms** keeps you on your current page and offers a way back.
+
+Watch Together recognizes YouTube videos by ID, so a watch URL with a timestamp, a `youtu.be` link, and a Shorts URL can all refer to the same video. On other sites it compares the URL’s origin and path, ignoring query parameters, fragments, and trailing slashes.
+
+## How it works
+
+```text
+Popup ◄──► Background script ◄──► WebRTC (PeerJS)
+                  ▲                      ▲
+                  │ Playback state       │ Data channels
+                  ▼                      ▼
+           Video tab and frames      Other room members
 ```
- Popup ──► Hintergrund-Skript (background.js) ◄──► WebRTC-Schicht (rtc.js, PeerJS)
-                    ▲                                      ▲
-                    │ Play/Pause/Zeit                      │ WebRTC-Datenkanäle
-                    ▼                                      ▼
-          Content-Script im Video-Tab              alle anderen im Raum
-```
 
-| Datei | Aufgabe |
-|---|---|
-| `extension/content.js` | Findet das Video der Seite, meldet lokale Play/Pause/Seek-Events, wendet Remote-Zustand an und zeigt die Raum-Leiste sowie Hinweise („Lisa hat pausiert“). Echos werden erkannt, damit es keine Endlosschleifen gibt. |
-| `extension/invite.js` | Blendet auf der Einladungsseite den „Beitreten“-Button ein. |
-| `extension/background.js` | Zustand des aktuellen Raums (`chrome.storage.session`), gespeicherte Räume und Spitzname (`chrome.storage.sync`). Leitet Nachrichten zwischen Popup, Tab und WebRTC-Schicht weiter. |
-| `extension/rtc.js` | Watch-Room-Logik: Host-Wahl, Host-Wechsel, Mitgliederliste, Lebenszeichen, Weiterleitung (siehe unten). |
-| `extension/shared.js` | Raum-IDs, Einladungslinks, Codes, Video-Erkennung (`videoKey`). Wird überall genutzt. |
-| `extension/offscreen.*` | Nur Chrome: Offscreen-Dokument, in dem `rtc.js` läuft. |
-| `extension/popup.*` | Oberfläche: Räume, Spitzname, Einladen. |
-| `extension/vendor/peerjs.min.js` | PeerJS 1.5.5. Wird lokal mitgeliefert, weil Manifest V3 keinen nachgeladenen Code erlaubt. |
-| `docs/index.html` | Einladungsseite (GitHub Pages). Die Raum-ID steht hinter dem `#` und wird nie an einen Server übertragen. |
+| File | Responsibility |
+| --- | --- |
+| [`extension/content.js`](extension/content.js) | Finds the player, reports local events, applies remote changes, suppresses feedback loops, and displays the room bar and notifications. |
+| [`extension/invite.js`](extension/invite.js) | Adds the Join button and connection status to the invite page. |
+| [`extension/background.js`](extension/background.js) | Stores the current room in `chrome.storage.session`, saves rooms and nicknames in `chrome.storage.sync`, and routes messages between the popup, tab, and WebRTC layer. |
+| [`extension/rtc.js`](extension/rtc.js) | Elects and replaces the host, tracks members, checks connections, and relays room updates. |
+| [`extension/shared.js`](extension/shared.js) | Generates room IDs, builds and parses invites, and identifies videos with `videoKey()`. |
+| [`extension/offscreen.html`](extension/offscreen.html) and [`offscreen.js`](extension/offscreen.js) | Run WebRTC in an offscreen document in Chrome. |
+| [`extension/popup.html`](extension/popup.html), [`popup.css`](extension/popup.css), and [`popup.js`](extension/popup.js) | Provide controls for rooms, nicknames, and invitations. |
+| [`extension/vendor/peerjs.min.js`](extension/vendor/peerjs.min.js) | Bundles PeerJS 1.5.5 locally to meet Manifest V3’s restrictions on remote code. |
+| [`docs/index.html`](docs/index.html) | Displays the invitation, room code, and installation instructions on GitHub Pages. |
 
-### Watch Rooms ohne Server: Wer ist Host?
+### How rooms choose a host
 
-Ein Raum ist nur eine zufällige ID mit 100 Bit, also 20 Zeichen. Sie kann nicht erraten werden, und Kollisionen sind praktisch ausgeschlossen. Wer gerade im Raum ist, ist über einen **Host** verbunden (Stern-Topologie). Wer Host ist, ist für die Nutzer egal und wechselt automatisch:
+A room ID contains 20 random characters from a 32-character alphabet, giving 100 bits of randomness. Members connect in a star topology. One browser hosts the room and relays updates between members. Everyone has the same playback controls.
 
-- Der Host belegt beim PeerJS-Server die Adresse `watchroom-<ID>-<n>` (n = 0, 1, 2 …). Der Server vergibt jede Adresse nur einmal, deshalb kann es auf einer Adresse nie zwei Hosts geben.
-- **Beitreten:** Adressen ab 0 durchgehen. Ist eine frei, wird man selbst Host, der Raum war also leer. Ist sie vergeben und der Host antwortet, wird man Gast. Antwortet er nicht, geht es zur nächsten Adresse.
-- **Host verlässt den Raum oder stürzt ab:** Alle schicken sich alle 2 s Lebenszeichen. Fehlen sie 7 s lang (bzw. sofort beim normalen Verlassen), wollen alle Gäste Adresse n+1. Genau einer bekommt sie und ist der neue Host, die anderen verbinden sich mit ihm. Weil n+1 garantiert frei ist, muss niemand warten, bis der Server die Adresse eines abgestürzten Hosts freigibt (das kann bis zu einer Minute dauern). Im Test dauert ein Wechsel nach einem Absturz rund 8–9 s, nach normalem Verlassen unter 1 s.
-- **Aufräumen:** Der Host belegt zusätzlich freie niedrigere Adressen, damit Neue direkt bei ihm landen. Außerdem schaut er regelmäßig, ob es einen Host mit höherer Adresse gibt, etwa nach einem Netzausfall. Dann zieht er mit seinen Gästen dorthin um, sodass ein Raum nie dauerhaft zerfällt.
+- **Joining.** The host claims an address of the form `watchroom-<room-id>-<n>` on the PeerJS signaling server. Each numbered address, or slot, can have only one owner. A new member tries slots starting at 0. If a slot is free, they claim it and become the host. If the owner responds, they join as a guest. Otherwise they try the next slot.
+- **Replacing the host.** The host and guests exchange pings every 2 seconds. If the host leaves or goes silent for 7 seconds, guests try to claim slot `n+1`. One becomes the new host and the others reconnect. Moving to a new slot avoids waiting for the server to release the crashed host’s address. In local tests, a normal handoff takes about a second and recovery from a crash takes about 8–9 seconds.
+- **Reuniting the room.** The host claims free lower slots so new arrivals can find it quickly. It also checks higher slots for another host. If a network interruption split the room, the group can move to the higher slot and reconnect.
 
-**Chrome vs. Firefox:** Beide nutzen dasselbe Manifest. Chrome startet `background.js` als Service Worker. Der kann kein WebRTC, deshalb läuft `rtc.js` dort in einem Offscreen-Dokument. Firefox kennt keine Offscreen-Dokumente, dafür ist sein Hintergrund-Skript eine Event Page mit WebRTC. Dort lädt das Manifest (`background.scripts`) `rtc.js` direkt mit.
+### Playback and browser support
 
-**Synchronisation:** Bei jedem Play, Pause, Seek oder Geschwindigkeitswechsel wird `{ paused, time, rate }` an alle geschickt. Empfänger springen nur, wenn sie mehr als 0,4 s abweichen (beim Heartbeat des Hosts alle 3 s erst ab 1,5 s), damit es nicht ruckelt. Auf YouTube wird während Werbung nichts gesendet oder angewendet.
+On play, pause, seek, or speed changes, the extension sends `{ paused, time, rate }` to the room. A browser seeks only if its playback position differs by more than 0.4 seconds. The host also sends a playback update every 3 seconds. These periodic updates allow 1.5 seconds of drift to avoid unnecessary jumps. During YouTube ads, the extension skips outgoing and incoming playback updates.
 
-### Einladungsseite (GitHub Pages)
+Both browsers use the same manifest. Chrome runs `background.js` in a service worker, so an offscreen document handles WebRTC. Firefox runs the background script in an event page with WebRTC support and loads `rtc.js` through `background.scripts`.
 
-Die Seite liegt in `docs/` und wird über GitHub Pages veröffentlicht (*Settings → Pages → Deploy from a branch → `main` / `docs`*). Wer das Repo forkt, trägt seine eigene Adresse in `extension/shared.js` (`DEFAULT_INVITE_BASE`) ein.
+### Host the invite page
 
-### Eigener PeerJS-Server (optional)
+The invite page lives in [`docs/`](docs/). In the repository’s **Settings → Pages**, choose **Deploy from a branch**, select `main` and `/docs`, and save. For a fork, set `DEFAULT_INVITE_BASE` in [`extension/shared.js`](extension/shared.js) to your own Pages URL.
 
-Soll der öffentliche Server nicht genutzt werden, kann man einen eigenen betreiben (`npx peerjs --port 9000`) und ihn in der Konsole des Hintergrund-Skripts eintragen:
+The invite link stores the room ID and name in the URL fragment after `#`. The browser omits the fragment when requesting the page from GitHub Pages. When you join, the extension uses the room ID to find peers on the signaling server.
+
+### Use your own PeerJS server
+
+You can start a local PeerJS server with `npx peerjs --port 9000`. To connect to your own server, open the background console in each browser. In Chrome, click **Service worker** on the extension card at `chrome://extensions`. In Firefox, click **Inspect** at `about:debugging`.
+
+For a server available over HTTPS, replace the example hostname and port with your own.
 
 ```js
-chrome.storage.local.set({ peerServer: { host: 'mein-server.example', port: 443, path: '/', secure: true } })
+chrome.storage.local.set({ peerServer: { host: 'my-server.example', port: 443, path: '/', secure: true } })
 ```
 
-Die Konsole findet man in Chrome unter `chrome://extensions` → *Service Worker*, in Firefox unter `about:debugging` → *Untersuchen*.
+## Development
 
-## Entwicklung
+Use Node.js and npm for the development commands. The tests also need Playwright with Chromium, `ffmpeg` to generate the test video, and the Unix tools `ps` and `pgrep` to simulate a host crash.
 
 ```bash
-npm install
-npm test               # E2E-Test mit 3 Browsern (Firefox, falls vorhanden)
-npm run test:chrome    # nur Chrome
-npm run firefox:run    # Firefox mit geladener Extension starten (web-ext)
-npm run zip            # extension/ als ZIP packen (Chrome Web Store / addons.mozilla.org)
-npm run icons          # Icons neu erzeugen (benötigt Python + Pillow)
+npm ci
+npm install --no-save playwright
+npx playwright install chromium
+npm test               # Run three browsers, including Firefox when available
+npm run test:chrome    # Run all three participants in Chromium
+npm run firefox:run    # Launch Firefox with the extension loaded using web-ext
+npm run zip            # Package extension/ as watch-together.zip
+npm run icons          # Regenerate the icons with Python 3 and Pillow
+npm run vendor         # Refresh the bundled PeerJS file from node_modules
 ```
 
-Der Test startet drei echte Browser (Chrome, Firefox, Chrome) mit geladener Extension, einen lokalen PeerJS-Server und die Einladungsseite. Er spielt einen kompletten Watch Room durch: Raum erstellen, erstes Video wird automatisch Hauptvideo, Beitreten per Einladungslink (inkl. automatischer Weiterleitung zum Hauptvideo) und per Code, anderes Video öffnen (kein Sync, Leiste meldet es), „Zum Hauptvideo machen“ mit „Wechseln“ bei den anderen, Play/Pause/Seek in alle Richtungen, Hinweise im Video, Umbenennen, Spitznamen, Leerlauf-Grenze in Firefox, Host verlässt den Raum, Wiederbeitreten, **Absturz des Hosts** (Prozess wird eingefroren), Beitreten während der abgestürzte Host noch blockiert, neuen Link erzeugen und Raum entfernen.
+For the cross-browser test, install `zip` and put `firefox` and `geckodriver` on your `PATH`, or set `FIREFOX_BIN` and `GECKODRIVER_BIN` to their executable paths. If either is missing, the test runs three Chromium instances. Firefox 150.0.1 with geckodriver 0.36.0 is a tested combination.
 
-Voraussetzungen:
+The [end-to-end test](tests/e2e.mjs) starts a local PeerJS server and serves the invite page and video fixtures. Three browsers with the extension installed exercise the full room lifecycle.
 
-- **Chrome-Tests:** Playwright mit Chromium und `ffmpeg` für das Testvideo.
-- **Firefox-Tests:** `firefox` und `geckodriver` im `PATH`, oder über `FIREFOX_BIN` und `GECKODRIVER_BIN` angegeben. Ohne die beiden werden die Firefox-Tests übersprungen.
+- Create a room, select the first main video automatically, and join by link or code.
+- Verify invite redirects, playback in both directions, notifications, and switching between videos.
+- Rename the room, change a nickname, and stay connected past Firefox’s background idle timeout.
+- Leave, rejoin, freeze the host process, and reconnect while the old host still holds its address.
+- Replace the invite link, remove a saved room, check YouTube URL matching, and reject invalid invites.
 
-## Bekannte Grenzen / Ideen
+## Known limitations and ideas
 
-- Hinter sehr restriktiven Netzwerken (manche Firmen- oder Mobilfunknetze) kann eine direkte WebRTC-Verbindung scheitern.
-- Bei Seiten mit eigenem, nicht-HTML5-Player (z. B. DRM-Player mit Sonderlogik) kann Spulen eingeschränkt sein. Netflix z. B. mag direktes Setzen von `currentTime` nicht.
-- Firefox für Android ist nicht getestet.
-- Wer den Link eines Raums kennt, kann beitreten. Gegen ungebetene Gäste hilft „Neuen Link erzeugen“.
-- Mögliche Erweiterungen: Chat, Host-only-Steuerung, automatisches Mitnavigieren zum nächsten Video.
+- Some corporate and mobile networks block direct WebRTC connections.
+- Custom players and some streaming services restrict seeking. Netflix, for example, may ignore changes to `currentTime`.
+- Firefox for Android is untested.
+- Possible additions include chat, host-only playback controls, and an option to follow the next video automatically.
 
-## Lizenz
+## License
 
-MIT
+[MIT](LICENSE)

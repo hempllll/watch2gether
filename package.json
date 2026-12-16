@@ -2,7 +2,7 @@
   "name": "watch-together",
   "version": "0.4.0",
   "private": true,
-  "description": "Browser-Extension für Chrome und Firefox: Watch Rooms – Videos gemeinsam schauen, Play/Pause/Position synchron.",
+  "description": "Watch videos with friends in Chrome and Firefox. Watch Rooms keep playback, seeking, and speed in sync.",
   "scripts": {
     "test": "node tests/e2e.mjs",
     "icons": "python3 scripts/make-icons.py",

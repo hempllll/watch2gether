@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <link rel="stylesheet" href="popup.css" />
@@ -8,50 +8,50 @@
     <header>
       <img src="icons/icon48.png" alt="" width="24" height="24" />
       <h1>Watch Together</h1>
-      <button id="btn-nick" class="chip" title="Spitznamen ändern"></button>
+      <button id="btn-nick" class="chip" title="Change nickname"></button>
     </header>
 
-    <!-- Spitzname bearbeiten -->
+    <!-- Edit nickname -->
     <form id="form-nick" class="inline-form" hidden>
-      <label for="input-nick">Dein Spitzname (in allen Räumen sichtbar)</label>
+      <label for="input-nick">Your nickname (visible in all rooms)</label>
       <div class="row">
         <input id="input-nick" maxlength="24" autocomplete="off" spellcheck="false" />
         <button type="submit" class="primary">OK</button>
       </div>
     </form>
 
-    <!-- Firefox: Zugriff auf Webseiten muss einmal erlaubt werden -->
+    <!-- Firefox may ask for site access the first time the popup opens. -->
     <section id="view-permission" hidden>
-      <p class="hint">Damit die Extension Videos steuern kann, braucht sie Zugriff auf Webseiten.</p>
-      <button id="btn-grant" class="primary">Zugriff erlauben</button>
+      <p class="hint">Watch Together needs access to websites to control video playback.</p>
+      <button id="btn-grant" class="primary">Allow access</button>
     </section>
 
-    <!-- Nicht in einem Raum -->
+    <!-- Outside a room -->
     <section id="view-home" hidden>
-      <h2>Meine Räume</h2>
+      <h2>My rooms</h2>
       <ul id="room-list"></ul>
-      <p id="room-list-empty" class="hint" hidden>Noch keine Räume. Erstelle einen oder tritt per Link bei.</p>
+      <p id="room-list-empty" class="hint" hidden>No rooms yet. Create one or join with an invite link or code.</p>
 
       <form id="form-create" class="row">
-        <input id="input-room-name" placeholder="Name für neuen Raum" maxlength="40" autocomplete="off" />
-        <button type="submit" class="primary">Erstellen</button>
+        <input id="input-room-name" placeholder="New room name" maxlength="40" autocomplete="off" />
+        <button type="submit" class="primary">Create</button>
       </form>
 
-      <div class="divider"><span>oder</span></div>
+      <div class="divider"><span>or</span></div>
 
       <form id="form-join" class="row">
-        <input id="input-invite" placeholder="Einladungslink oder Code" autocomplete="off" spellcheck="false" />
-        <button type="submit">Beitreten</button>
+        <input id="input-invite" placeholder="Invite link or code" autocomplete="off" spellcheck="false" />
+        <button type="submit">Join</button>
       </form>
-      <p id="join-error" class="hint error-text" hidden>Das ist kein gültiger Link oder Code.</p>
-      <p class="hint">Der Raum gilt für den aktuellen Tab. Öffne dort das Video (z. B. auf YouTube).</p>
+      <p id="join-error" class="hint error-text" hidden>Invalid invite link or code.</p>
+      <p class="hint">The room uses this tab. Open the video here to watch together.</p>
     </section>
 
-    <!-- Im Raum -->
+    <!-- Current room -->
     <section id="view-room" hidden>
       <div class="room-head">
         <h2 id="room-title"></h2>
-        <button id="btn-rename" class="icon" title="Raum umbenennen">✎</button>
+        <button id="btn-rename" class="icon" title="Rename room">✎</button>
       </div>
       <form id="form-rename" class="row" hidden>
         <input id="input-rename" maxlength="40" autocomplete="off" />
@@ -62,36 +62,36 @@
       <ul id="member-list" class="members"></ul>
 
       <div id="room-video" class="room-video" hidden>
-        <span class="label">Hauptvideo</span>
+        <span class="label">Main video</span>
         <strong id="room-video-title"></strong>
         <span id="room-video-by" class="hint"></span>
       </div>
-      <p id="hint-no-video" class="hint">Noch kein Hauptvideo – das erste Video, das jemand startet, wird es.</p>
+      <p id="hint-no-video" class="hint">No main video yet. The first video anyone plays becomes the main video.</p>
 
-      <button id="btn-copy-link" class="primary">Einladungslink kopieren</button>
-      <button id="btn-open-video" hidden>Zum Hauptvideo wechseln</button>
+      <button id="btn-copy-link" class="primary">Copy invite link</button>
+      <button id="btn-open-video" hidden>Go to main video</button>
 
       <div class="room-foot">
-        <button id="btn-regenerate" class="link">Neuen Link erzeugen</button>
+        <button id="btn-regenerate" class="link">Create new link</button>
       </div>
       <p id="regenerate-confirm" class="hint" hidden>
-        Alte Links funktionieren danach nicht mehr. Alle, die gerade im Raum sind, ziehen automatisch mit.
-        <button id="btn-regenerate-yes" class="link">Ja, neuen Link erzeugen</button>
+        Old links will no longer lead to this room. Everyone here will move to the new room automatically.
+        <button id="btn-regenerate-yes" class="link">Yes, create a new link</button>
       </p>
     </section>
 
-    <!-- Fehler -->
+    <!-- Error -->
     <section id="view-error" hidden>
       <p class="status error"><span class="dot err"></span><span id="error-text"></span></p>
-      <button id="btn-reset">Zurück</button>
+      <button id="btn-reset">Back</button>
     </section>
 
-    <!-- Raum läuft in anderem Tab -->
+    <!-- Room open in another tab -->
     <p id="other-tab" class="hint" hidden>
-      Du bist in einem anderen Tab im Raum. <a href="#" id="link-goto-tab">Dorthin wechseln</a>
+      Your room is open in another tab. <a href="#" id="link-goto-tab">Switch to that tab</a>
     </p>
 
-    <button id="btn-leave" class="danger" hidden>Raum verlassen</button>
+    <button id="btn-leave" class="danger" hidden>Leave room</button>
 
     <script src="shared.js"></script>
     <script src="popup.js"></script>

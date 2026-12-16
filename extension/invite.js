@@ -1,6 +1,5 @@
-// Content-Script für die Einladungsseite (GitHub Pages, siehe docs/index.html).
-// Läuft auf allen Seiten, macht aber nur auf der Einladungsseite etwas: blendet dort
-// den "Beitreten"-Button ein und versteckt die Installationsanleitung.
+// This content script runs on every page. Only the invite page (docs/index.html)
+// gets a Join button in place of the installation instructions.
 
 /* global DEFAULT_INVITE_BASE, parseInvite */
 
@@ -29,7 +28,7 @@
     clearTimeout(pollTimer);
     const invite = parseInvite(location.hash);
     if (!invite) {
-      slot.replaceChildren(el('p', { className: 'wt-ok' }, '✓ Watch Together ist installiert.'));
+      slot.replaceChildren(el('p', { className: 'wt-ok' }, '✓ Watch Together is installed.'));
       return;
     }
 
@@ -37,10 +36,10 @@
     const roomName = status?.roomName || invite.name || 'Watch Room';
 
     if (!status?.inRoom) {
-      const button = el('button', { id: 'wt-join', className: 'wt-button' }, `Raum „${roomName}“ beitreten`);
+      const button = el('button', { id: 'wt-join', className: 'wt-button' }, `Join “${roomName}”`);
       button.addEventListener('click', async () => {
         button.disabled = true;
-        button.textContent = 'Trete bei …';
+        button.textContent = 'Joining…';
         await send({ kind: 'invite-join', roomId: invite.roomId, name: invite.name });
         render();
       });
@@ -49,12 +48,12 @@
     }
 
     let text;
-    if (status.status !== 'connected') text = 'Verbinde mit dem Raum …';
-    else if (status.hasVideo) text = 'Verbunden! Gleich öffnet sich das Hauptvideo des Raums …';
+    if (status.status !== 'connected') text = 'Connecting to the room…';
+    else if (status.hasVideo) text = 'Connected! Opening the room’s main video…';
     else if (status.members <= 1) {
       text =
-        'Du bist gerade allein im Raum. Öffne in diesem Tab ein Video – es wird das Hauptvideo, und wer später beitritt, landet automatisch dort.';
-    } else text = 'Verbunden! Sobald jemand im Raum ein Video startet, geht es hier automatisch weiter.';
+        'You’re the only one here. Play a video in this tab to make it the main video. Anyone who joins by invite link will go straight to it.';
+    } else text = 'Connected! When someone starts a video, it will open here automatically.';
 
     slot.replaceChildren(el('p', { id: 'wt-status', className: 'wt-ok' }, text));
     pollTimer = setTimeout(render, 1000);

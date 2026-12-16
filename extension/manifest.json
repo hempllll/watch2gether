@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Watch Together",
   "version": "0.4.0",
-  "description": "Videos gemeinsam schauen: Watch Rooms per Einladungslink, Play/Pause/Position synchron (YouTube und HTML5-Player).",
+  "description": "Invite friends to a Watch Room and keep playback in sync on YouTube and other sites with HTML5 video.",
   "permissions": [
     "storage",
     "tabs",
